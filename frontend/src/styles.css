@@ -469,6 +469,19 @@ body,
   border-top: 2px solid #3b82f6;
 }
 
+.tab-path-hint {
+  font-size: 11px;
+  color: #71717a;
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tab-item.active .tab-path-hint {
+  color: #a1a1aa;
+}
+
 .dirty-dot {
   color: #fbbf24;
   font-size: 11px;

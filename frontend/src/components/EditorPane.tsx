@@ -1,7 +1,71 @@
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useMemo, useRef } from "react";
 import type * as MonacoType from "monaco-editor";
 import { AlertTriangle, RefreshCw, Save, X } from "lucide-react";
 import { detectLanguage, ensureMonacoSetup } from "../lib/monaco";
+
+function suffixKey(segs: string[], depth: number): string {
+  if (segs.length === 0) return "/";
+  return depth > segs.length ? "/" + segs.join("/") : segs.slice(-depth).join("/");
+}
+
+function computeTabPathHints(tabs: OpenTab[]): Map<string, string> {
+  const hints = new Map<string, string>();
+  const byName = new Map<string, OpenTab[]>();
+
+  for (const tab of tabs) {
+    const group = byName.get(tab.name);
+    if (group) {
+      group.push(tab);
+    } else {
+      byName.set(tab.name, [tab]);
+    }
+  }
+
+  for (const group of byName.values()) {
+    if (group.length <= 1) continue;
+
+    const items = group.map((tab) => {
+      const parts = tab.path.split("/").filter(Boolean);
+      return { tab, segs: parts.slice(0, -1) };
+    });
+    const maxSegs = items.reduce((max, item) => Math.max(max, item.segs.length), 0);
+
+    const candidates = items.map(({ tab, segs }) => {
+      let chosenDepth = maxSegs + 1;
+      for (let d = 1; d <= maxSegs + 1; d++) {
+        const key = suffixKey(segs, d);
+        const hasDup = items.some((other) => other.tab.path !== tab.path && suffixKey(other.segs, d) === key);
+        if (!hasDup) {
+          chosenDepth = d;
+          break;
+        }
+      }
+
+      const fullUnique = suffixKey(segs, chosenDepth);
+      const compact =
+        segs.length === 0
+          ? "/"
+          : chosenDepth > segs.length
+          ? "/" + segs.join("/")
+          : chosenDepth <= 2
+          ? segs.slice(-chosenDepth).join("/")
+          : `${segs[segs.length - chosenDepth]}/…/${segs[segs.length - 1]}`;
+
+      return { path: tab.path, fullUnique, compact };
+    });
+
+    const compactCounts = new Map<string, number>();
+    for (const c of candidates) {
+      compactCounts.set(c.compact, (compactCounts.get(c.compact) ?? 0) + 1);
+    }
+
+    for (const c of candidates) {
+      hints.set(c.path, (compactCounts.get(c.compact) ?? 0) > 1 ? c.fullUnique : c.compact);
+    }
+  }
+
+  return hints;
+}
 
 export interface OpenTab {
   path: string;
@@ -197,6 +261,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   }, [tabs, activeTab]);
 
   const isDirty = (tab: OpenTab) => !tab.truncated && !tab.isBinary && tab.content !== tab.savedContent;
+  const tabPathHints = useMemo(() => computeTabPathHints(tabs), [tabs]);
 
   return (
     <div className="editor-pane">
@@ -204,6 +269,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
         {tabs.map((tab) => {
           const dirty = isDirty(tab);
           const isActive = tab.path === activePath;
+          const pathHint = tabPathHints.get(tab.path);
           return (
             <div
               key={tab.path}
@@ -212,6 +278,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
               onClick={() => onSelectTab(tab.path)}
             >
               <span className="tab-name">{tab.name}</span>
+              {pathHint && <span className="tab-path-hint">{pathHint}</span>}
               {dirty && <span className="dirty-dot" title="Unsaved changes">●</span>}
               <button
                 className="tab-close"
