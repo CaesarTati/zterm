@@ -9,10 +9,11 @@ import (
 
 // App exposes SSH, SFTP, and terminal operations to the Wails frontend.
 type App struct {
-	ctx        context.Context
-	manager    *sshclient.Manager
-	store      *sshclient.HostStore
-	workspaces *sshclient.WorkspaceStore
+	ctx         context.Context
+	manager     *sshclient.Manager
+	store       *sshclient.HostStore
+	workspaces  *sshclient.WorkspaceStore
+	windowState WindowState
 }
 
 // NewApp creates a new App instance.
@@ -20,14 +21,33 @@ func NewApp() *App {
 	store, _ := sshclient.NewHostStore()
 	workspaces, _ := sshclient.NewWorkspaceStore()
 	return &App{
-		manager:    sshclient.NewManager(),
-		store:      store,
-		workspaces: workspaces,
+		manager:     sshclient.NewManager(),
+		store:       store,
+		workspaces:  workspaces,
+		windowState: loadWindowState(),
 	}
 }
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+}
+
+func (a *App) beforeClose(ctx context.Context) (prevent bool) {
+	if !runtime.WindowIsMinimised(ctx) {
+		isMax := runtime.WindowIsMaximised(ctx)
+		if isMax {
+			a.windowState.Maximised = true
+		} else {
+			w, h := runtime.WindowGetSize(ctx)
+			if w >= 960 && h >= 640 {
+				a.windowState.Width = w
+				a.windowState.Height = h
+			}
+			a.windowState.Maximised = false
+		}
+	}
+	_ = saveWindowState(a.windowState)
+	return false
 }
 
 func (a *App) shutdown(ctx context.Context) {

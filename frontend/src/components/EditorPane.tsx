@@ -1,7 +1,18 @@
-import React, { useEffect, useMemo, useRef } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import type * as MonacoType from "monaco-editor";
 import { AlertTriangle, RefreshCw, Save, X } from "lucide-react";
 import { detectLanguage, ensureMonacoSetup } from "../lib/monaco";
+
+function isEditorNearBottom(editor: MonacoType.editor.IStandaloneCodeEditor): {
+  scrollable: boolean;
+  atBottom: boolean;
+} {
+  const maxScrollTop = Math.max(0, editor.getScrollHeight() - editor.getLayoutInfo().height);
+  return {
+    scrollable: maxScrollTop > 0,
+    atBottom: maxScrollTop > 0 && maxScrollTop - editor.getScrollTop() <= 24
+  };
+}
 
 function suffixKey(segs: string[], depth: number): string {
   if (segs.length === 0) return "/";
@@ -91,6 +102,7 @@ interface EditorPaneProps {
   onChangeContent: (path: string, content: string) => void;
   onSaveTab: (path: string) => void;
   onReloadTab: (path: string) => void;
+  onTailFollowChange?: (following: boolean) => void;
 }
 
 export const EditorPane: React.FC<EditorPaneProps> = ({
@@ -101,7 +113,8 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   onCloseTab,
   onChangeContent,
   onSaveTab,
-  onReloadTab
+  onReloadTab,
+  onTailFollowChange
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const editorRef = useRef<MonacoType.editor.IStandaloneCodeEditor | null>(null);
@@ -109,16 +122,42 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   const viewStatesRef = useRef<Map<string, MonacoType.editor.ICodeEditorViewState>>(new Map());
   const renderedPathRef = useRef<string | null>(null);
   const restoringViewRef = useRef(false);
+  const [tailFollowing, setTailFollowing] = useState(false);
+  const tailFollowingRef = useRef(false);
   const activePathRef = useRef<string | null>(activePath);
+  const activeTabRef = useRef<OpenTab | null>(null);
   const onChangeRef = useRef(onChangeContent);
   const onSaveRef = useRef(onSaveTab);
+  const onTailFollowChangeRef = useRef(onTailFollowChange);
   const suppressChangeRef = useRef(false);
 
+  const activeTab = tabs.find((t) => t.path === activePath) ?? null;
+
   activePathRef.current = activePath;
+  activeTabRef.current = activeTab;
   onChangeRef.current = onChangeContent;
   onSaveRef.current = onSaveTab;
+  onTailFollowChangeRef.current = onTailFollowChange;
 
-  const activeTab = tabs.find((t) => t.path === activePath) ?? null;
+  const isDirty = (tab: OpenTab) => !tab.truncated && !tab.isBinary && tab.content !== tab.savedContent;
+
+  const syncTailFollowState = (tab: OpenTab | null) => {
+    const editor = editorRef.current;
+    const next =
+      !!editor &&
+      !!tab &&
+      !tab.loading &&
+      !tab.isBinary &&
+      !isDirty(tab) &&
+      !!containerRef.current &&
+      containerRef.current.offsetParent !== null &&
+      isEditorNearBottom(editor).atBottom;
+    if (tailFollowingRef.current !== next) {
+      tailFollowingRef.current = next;
+      setTailFollowing(next);
+      onTailFollowChangeRef.current?.(next);
+    }
+  };
 
   const saveRenderedViewState = () => {
     const editor = editorRef.current;
@@ -162,7 +201,11 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
       if (!p) return;
       onChangeRef.current(p, editor.getValue());
     });
-    const scrollSub = editor.onDidScrollChange(saveRenderedViewState);
+    const scrollSub = editor.onDidScrollChange(() => {
+      if (restoringViewRef.current) return;
+      saveRenderedViewState();
+      syncTailFollowState(activeTabRef.current);
+    });
     const cursorSub = editor.onDidChangeCursorSelection(saveRenderedViewState);
 
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
@@ -190,6 +233,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   useEffect(() => {
     viewStatesRef.current.clear();
     renderedPathRef.current = null;
+    syncTailFollowState(null);
   }, [connId]);
 
   useEffect(() => {
@@ -211,6 +255,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
       restoringViewRef.current = true;
       editor.setModel(null);
       restoringViewRef.current = false;
+      syncTailFollowState(null);
       return;
     }
 
@@ -227,14 +272,27 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     } else {
       if (model.getValue() !== activeTab.content) {
         const isCurrentModel = editor.getModel() === model;
+        const wasAtBottom = isCurrentModel ? isEditorNearBottom(editor).atBottom : false;
         const prevPos = isCurrentModel ? editor.getPosition() : null;
         const prevScrollTop = isCurrentModel ? editor.getScrollTop() : 0;
-        suppressChangeRef.current = true;
-        model.setValue(activeTab.content);
-        suppressChangeRef.current = false;
         if (isCurrentModel) {
-          if (prevPos) editor.setPosition(prevPos);
-          editor.setScrollTop(prevScrollTop);
+          restoringViewRef.current = true;
+          suppressChangeRef.current = true;
+          model.setValue(activeTab.content);
+          if (wasAtBottom) {
+            const nextMaxScrollTop = Math.max(0, editor.getScrollHeight() - editor.getLayoutInfo().height);
+            editor.setScrollTop(nextMaxScrollTop);
+          } else {
+            if (prevPos) editor.setPosition(prevPos);
+            editor.setScrollTop(prevScrollTop);
+          }
+          suppressChangeRef.current = false;
+          restoringViewRef.current = false;
+          saveRenderedViewState();
+        } else {
+          suppressChangeRef.current = true;
+          model.setValue(activeTab.content);
+          suppressChangeRef.current = false;
         }
       }
       if (model.getLanguageId() !== lang) {
@@ -258,9 +316,9 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     editor.updateOptions({
       readOnly: activeTab.truncated || activeTab.isBinary
     });
+    syncTailFollowState(activeTab);
   }, [tabs, activeTab]);
 
-  const isDirty = (tab: OpenTab) => !tab.truncated && !tab.isBinary && tab.content !== tab.savedContent;
   const tabPathHints = useMemo(() => computeTabPathHints(tabs), [tabs]);
 
   return (
@@ -301,6 +359,11 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
             {activeTab.path}
           </span>
           <div className="editor-toolbar-right">
+            {tailFollowing && (
+              <span className="badge badge-tail" title="Scrolled to bottom: automatically following remote file updates">
+                ● Tail
+              </span>
+            )}
             <span className="badge">{detectLanguage(activeTab.path)}</span>
             <span className="badge">{(activeTab.size / 1024).toFixed(1)} KB</span>
             <button

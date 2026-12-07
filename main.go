@@ -14,18 +14,24 @@ var assets embed.FS
 
 func main() {
 	app := NewApp()
+	startState := options.Normal
+	if app.windowState.Maximised {
+		startState = options.Maximised
+	}
 
 	err := wails.Run(&options.App{
-		Title:     "zterm",
-		Width:     1400,
-		Height:    900,
-		MinWidth:  960,
-		MinHeight: 640,
+		Title:            "zterm",
+		Width:            app.windowState.Width,
+		Height:           app.windowState.Height,
+		MinWidth:         960,
+		MinHeight:        640,
+		WindowStartState: startState,
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 		},
 		BackgroundColour: &options.RGBA{R: 24, G: 24, B: 27, A: 255},
 		OnStartup:        app.startup,
+		OnBeforeClose:    app.beforeClose,
 		OnShutdown:       app.shutdown,
 		Bind: []interface{}{
 			app,

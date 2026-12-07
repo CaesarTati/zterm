@@ -17,6 +17,7 @@ export const App: React.FC = () => {
 
   const [tabs, setTabs] = useState<OpenTab[]>([]);
   const [activeFilePath, setActiveFilePath] = useState<string | null>(null);
+  const [tailFollowing, setTailFollowing] = useState(false);
   const workspaceReadyRef = useRef(false);
   const tabsRef = useRef<OpenTab[]>([]);
   tabsRef.current = tabs;
@@ -274,7 +275,10 @@ export const App: React.FC = () => {
   );
 
   useEffect(() => {
-    if (!connId || !activeFilePath) return;
+    if (!connId || !activeFilePath) {
+      setTailFollowing(false);
+      return;
+    }
     let cancelled = false;
     let inFlight = false;
 
@@ -352,14 +356,15 @@ export const App: React.FC = () => {
     };
 
     checkActiveFile();
-    const timer = window.setInterval(checkActiveFile, 2500);
+    const pollMs = tailFollowing ? 1000 : 2500;
+    const timer = window.setInterval(checkActiveFile, pollMs);
     window.addEventListener("focus", checkActiveFile);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
       window.removeEventListener("focus", checkActiveFile);
     };
-  }, [connId, activeFilePath]);
+  }, [connId, activeFilePath, tailFollowing]);
 
   const handleCloseTab = (filePath: string) => {
     setTabs((prev) => {
@@ -533,6 +538,7 @@ export const App: React.FC = () => {
               }
               onSaveTab={handleSaveTab}
               onReloadTab={loadFileIntoTab}
+              onTailFollowChange={setTailFollowing}
             />
           </div>
           <div className="splitter-h" onMouseDown={startTermDrag} />
