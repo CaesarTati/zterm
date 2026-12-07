@@ -19,6 +19,7 @@ export interface OpenTab {
 }
 
 interface EditorPaneProps {
+  connId: string | null;
   tabs: OpenTab[];
   activePath: string | null;
   onSelectTab: (path: string) => void;
@@ -29,6 +30,7 @@ interface EditorPaneProps {
 }
 
 export const EditorPane: React.FC<EditorPaneProps> = ({
+  connId,
   tabs,
   activePath,
   onSelectTab,
@@ -40,6 +42,9 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const editorRef = useRef<MonacoType.editor.IStandaloneCodeEditor | null>(null);
   const modelsRef = useRef<Map<string, MonacoType.editor.ITextModel>>(new Map());
+  const viewStatesRef = useRef<Map<string, MonacoType.editor.ICodeEditorViewState>>(new Map());
+  const renderedPathRef = useRef<string | null>(null);
+  const restoringViewRef = useRef(false);
   const activePathRef = useRef<string | null>(activePath);
   const onChangeRef = useRef(onChangeContent);
   const onSaveRef = useRef(onSaveTab);
@@ -50,6 +55,25 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   onSaveRef.current = onSaveTab;
 
   const activeTab = tabs.find((t) => t.path === activePath) ?? null;
+
+  const saveRenderedViewState = () => {
+    const editor = editorRef.current;
+    const path = renderedPathRef.current;
+    if (
+      restoringViewRef.current ||
+      !editor ||
+      !path ||
+      !editor.getModel() ||
+      !containerRef.current ||
+      containerRef.current.offsetParent === null
+    ) {
+      return;
+    }
+    const vs = editor.saveViewState();
+    if (vs) {
+      viewStatesRef.current.set(path, vs);
+    }
+  };
 
   useEffect(() => {
     const monaco = ensureMonacoSetup();
@@ -74,6 +98,8 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
       if (!p) return;
       onChangeRef.current(p, editor.getValue());
     });
+    const scrollSub = editor.onDidScrollChange(saveRenderedViewState);
+    const cursorSub = editor.onDidChangeCursorSelection(saveRenderedViewState);
 
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
       const p = activePathRef.current;
@@ -84,14 +110,23 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
 
     return () => {
       sub.dispose();
+      scrollSub.dispose();
+      cursorSub.dispose();
       editor.dispose();
       for (const m of modelsRef.current.values()) {
         m.dispose();
       }
       modelsRef.current.clear();
+      viewStatesRef.current.clear();
+      renderedPathRef.current = null;
       editorRef.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    viewStatesRef.current.clear();
+    renderedPathRef.current = null;
+  }, [connId]);
 
   useEffect(() => {
     const monaco = ensureMonacoSetup();
@@ -107,8 +142,16 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     }
 
     if (!activeTab || activeTab.isBinary || activeTab.loading) {
+      saveRenderedViewState();
+      renderedPathRef.current = null;
+      restoringViewRef.current = true;
       editor.setModel(null);
+      restoringViewRef.current = false;
       return;
+    }
+
+    if (renderedPathRef.current && renderedPathRef.current !== activeTab.path) {
+      saveRenderedViewState();
     }
 
     let model = modelsRef.current.get(activeTab.path);
@@ -136,9 +179,17 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     }
 
     if (editor.getModel() !== model) {
+      restoringViewRef.current = true;
       suppressChangeRef.current = true;
       editor.setModel(model);
+      renderedPathRef.current = activeTab.path;
+      editor.layout();
+      const savedViewState = viewStatesRef.current.get(activeTab.path);
+      if (savedViewState) {
+        editor.restoreViewState(savedViewState);
+      }
       suppressChangeRef.current = false;
+      restoringViewRef.current = false;
     }
     editor.updateOptions({
       readOnly: activeTab.truncated || activeTab.isBinary

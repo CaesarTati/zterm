@@ -523,6 +523,7 @@ export const App: React.FC = () => {
         <div className="main-right">
           <div className="editor-wrap">
             <EditorPane
+              connId={connId}
               tabs={tabs}
               activePath={activeFilePath}
               onSelectTab={setActiveFilePath}
