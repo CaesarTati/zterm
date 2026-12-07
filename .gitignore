@@ -1,0 +1,28 @@
+# Wails / Go build outputs
+build/bin/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+*.syso
+
+# Frontend dependencies & build outputs
+frontend/node_modules/
+frontend/dist/
+frontend/package.json.md5
+
+# Logs & environment
+*.log
+npm-debug.log*
+.env
+.env.local
+.env.*.local
+
+# OS & IDE
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

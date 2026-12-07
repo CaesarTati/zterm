@@ -1,0 +1,371 @@
+import React, { useCallback, useEffect, useState } from "react";
+import {
+  ChevronDown,
+  ChevronRight,
+  CornerLeftUp,
+  File,
+  FilePlus,
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  Pencil,
+  RefreshCw,
+  Terminal,
+  Trash2
+} from "lucide-react";
+import { backend, FileEntry } from "../lib/backend";
+
+interface FileTreeProps {
+  connId: string | null;
+  rootPath: string;
+  activeFilePath: string | null;
+  onRootPathChange: (nextPath: string) => void;
+  onOpenFile: (path: string) => void;
+  onCdTerminal: (dirPath: string) => void;
+  onError: (msg: string) => void;
+}
+
+type PendingAction =
+  | { type: "newFile"; baseDir: string }
+  | { type: "newDir"; baseDir: string }
+  | { type: "rename"; entry: FileEntry }
+  | { type: "delete"; entry: FileEntry };
+
+function formatBytes(size: number): string {
+  if (size < 1024) return `${size}B`;
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)}K`;
+  if (size < 1024 * 1024 * 1024) return `${(size / (1024 * 1024)).toFixed(1)}M`;
+  return `${(size / (1024 * 1024 * 1024)).toFixed(1)}G`;
+}
+
+function parentDirOf(p: string): string {
+  if (!p || p === "/") return "/";
+  const trimmed = p.endsWith("/") && p.length > 1 ? p.slice(0, -1) : p;
+  const idx = trimmed.lastIndexOf("/");
+  if (idx <= 0) return "/";
+  return trimmed.slice(0, idx);
+}
+
+function joinPosix(base: string, name: string): string {
+  const cleanName = name.replace(/^\/+/, "");
+  if (!base || base === "/") return "/" + cleanName;
+  return base.replace(/\/+$/, "") + "/" + cleanName;
+}
+
+export const FileTree: React.FC<FileTreeProps> = ({
+  connId,
+  rootPath,
+  activeFilePath,
+  onRootPathChange,
+  onOpenFile,
+  onCdTerminal,
+  onError
+}) => {
+  const [pathInput, setPathInput] = useState(rootPath);
+  const [dirMap, setDirMap] = useState<Record<string, FileEntry[]>>({});
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [loadingDirs, setLoadingDirs] = useState<Record<string, boolean>>({});
+  const [selectedEntry, setSelectedEntry] = useState<FileEntry | null>(null);
+  const [pending, setPending] = useState<PendingAction | null>(null);
+  const [actionInput, setActionInput] = useState("");
+
+  useEffect(() => {
+    setPathInput(rootPath);
+  }, [rootPath]);
+
+  const loadDir = useCallback(
+    async (dirPath: string) => {
+      if (!connId) return;
+      setLoadingDirs((prev) => ({ ...prev, [dirPath]: true }));
+      try {
+        const items = await backend.listDir(connId, dirPath);
+        setDirMap((prev) => ({ ...prev, [dirPath]: items ?? [] }));
+      } catch (e) {
+        onError(e instanceof Error ? e.message : String(e));
+      } finally {
+        setLoadingDirs((prev) => ({ ...prev, [dirPath]: false }));
+      }
+    },
+    [connId, onError]
+  );
+
+  useEffect(() => {
+    if (!connId) {
+      setDirMap({});
+      setExpanded({});
+      setSelectedEntry(null);
+      setPending(null);
+      return;
+    }
+    setDirMap({});
+    setExpanded({ [rootPath]: true });
+    setSelectedEntry(null);
+    loadDir(rootPath);
+  }, [connId, rootPath, loadDir]);
+
+  const toggleDir = async (entry: FileEntry) => {
+    setSelectedEntry(entry);
+    const isOpen = !!expanded[entry.path];
+    if (isOpen) {
+      setExpanded((prev) => ({ ...prev, [entry.path]: false }));
+      return;
+    }
+    setExpanded((prev) => ({ ...prev, [entry.path]: true }));
+    if (!dirMap[entry.path]) {
+      await loadDir(entry.path);
+    }
+  };
+
+  const navigateTo = (target: string) => {
+    const clean = target.trim() || "/";
+    onRootPathChange(clean);
+  };
+
+  const getTargetBaseDir = (): string => {
+    if (!selectedEntry) return rootPath;
+    if (selectedEntry.isDir) return selectedEntry.path;
+    return parentDirOf(selectedEntry.path);
+  };
+
+  const startAction = (act: PendingAction) => {
+    setPending(act);
+    if (act.type === "rename") {
+      setActionInput(act.entry.name);
+    } else {
+      setActionInput("");
+    }
+  };
+
+  const submitAction = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!connId || !pending) return;
+    try {
+      if (pending.type === "newFile") {
+        const name = actionInput.trim();
+        if (!name) return;
+        const target = joinPosix(pending.baseDir, name);
+        await backend.createFile(connId, target);
+        await loadDir(pending.baseDir);
+        onOpenFile(target);
+      } else if (pending.type === "newDir") {
+        const name = actionInput.trim();
+        if (!name) return;
+        const target = joinPosix(pending.baseDir, name);
+        await backend.createDir(connId, target);
+        await loadDir(pending.baseDir);
+      } else if (pending.type === "rename") {
+        const name = actionInput.trim();
+        if (!name || name === pending.entry.name) {
+          setPending(null);
+          return;
+        }
+        const parent = parentDirOf(pending.entry.path);
+        const newPath = joinPosix(parent, name);
+        await backend.renamePath(connId, pending.entry.path, newPath);
+        await loadDir(parent);
+      } else if (pending.type === "delete") {
+        const parent = parentDirOf(pending.entry.path);
+        await backend.deletePath(connId, pending.entry.path);
+        setSelectedEntry(null);
+        await loadDir(parent);
+      }
+      setPending(null);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const renderNodes = (dirPath: string, depth: number): React.ReactNode => {
+    const entries = dirMap[dirPath];
+    if (loadingDirs[dirPath] && !entries) {
+      return (
+        <div className="tree-hint" style={{ paddingLeft: 12 + depth * 14 }}>
+          Loading...
+        </div>
+      );
+    }
+    if (!entries || entries.length === 0) {
+      return (
+        <div className="tree-hint" style={{ paddingLeft: 12 + depth * 14 }}>
+          (empty)
+        </div>
+      );
+    }
+    return entries.map((entry) => {
+      const isOpen = !!expanded[entry.path];
+      const isSelected = selectedEntry?.path === entry.path;
+      const isActive = activeFilePath === entry.path;
+      return (
+        <React.Fragment key={entry.path}>
+          <div
+            className={`tree-row ${isSelected ? "selected" : ""} ${isActive ? "active-file" : ""}`}
+            style={{ paddingLeft: 6 + depth * 14 }}
+            title={`${entry.path} (${entry.mode}, ${formatBytes(entry.size)})`}
+            onClick={() => {
+              setSelectedEntry(entry);
+              if (entry.isDir) {
+                toggleDir(entry);
+              } else {
+                onOpenFile(entry.path);
+              }
+            }}
+            onDoubleClick={() => {
+              if (entry.isDir) {
+                navigateTo(entry.path);
+              }
+            }}
+          >
+            <span className="tree-caret">
+              {entry.isDir ? (isOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />) : null}
+            </span>
+            <span className="tree-icon">
+              {entry.isDir ? (
+                isOpen ? (
+                  <FolderOpen size={14} className="icon-folder" />
+                ) : (
+                  <Folder size={14} className="icon-folder" />
+                )
+              ) : (
+                <File size={14} className="icon-file" />
+              )}
+            </span>
+            <span className="tree-name">{entry.name}</span>
+            {!entry.isDir && <span className="tree-size">{formatBytes(entry.size)}</span>}
+          </div>
+          {entry.isDir && isOpen && renderNodes(entry.path, depth + 1)}
+        </React.Fragment>
+      );
+    });
+  };
+
+  return (
+    <div className="sidebar-pane">
+      <div className="pane-header">
+        <span className="pane-title">SFTP EXPLORER</span>
+        <div className="pane-actions">
+          <button
+            className="icon-btn"
+            disabled={!connId}
+            onClick={() => navigateTo(parentDirOf(rootPath))}
+            title="Parent directory (..)"
+          >
+            <CornerLeftUp size={14} />
+          </button>
+          <button
+            className="icon-btn"
+            disabled={!connId}
+            onClick={() => loadDir(rootPath)}
+            title="Refresh current directory"
+          >
+            <RefreshCw size={14} />
+          </button>
+          <button
+            className="icon-btn"
+            disabled={!connId}
+            onClick={() => startAction({ type: "newFile", baseDir: getTargetBaseDir() })}
+            title="New File"
+          >
+            <FilePlus size={14} />
+          </button>
+          <button
+            className="icon-btn"
+            disabled={!connId}
+            onClick={() => startAction({ type: "newDir", baseDir: getTargetBaseDir() })}
+            title="New Folder"
+          >
+            <FolderPlus size={14} />
+          </button>
+          <button
+            className="icon-btn"
+            disabled={!connId || !selectedEntry}
+            onClick={() => selectedEntry && startAction({ type: "rename", entry: selectedEntry })}
+            title="Rename selected"
+          >
+            <Pencil size={14} />
+          </button>
+          <button
+            className="icon-btn"
+            disabled={!connId || !selectedEntry}
+            onClick={() => selectedEntry && startAction({ type: "delete", entry: selectedEntry })}
+            title="Delete selected"
+          >
+            <Trash2 size={14} />
+          </button>
+          <button
+            className="icon-btn"
+            disabled={!connId}
+            onClick={() => onCdTerminal(getTargetBaseDir())}
+            title="cd here in active terminal"
+          >
+            <Terminal size={14} />
+          </button>
+        </div>
+      </div>
+
+      <form
+        className="path-bar"
+        onSubmit={(e) => {
+          e.preventDefault();
+          navigateTo(pathInput);
+        }}
+      >
+        <input
+          value={pathInput}
+          onChange={(e) => setPathInput(e.target.value)}
+          disabled={!connId}
+          placeholder="/data/game/x1"
+        />
+        <button type="submit" className="btn btn-sm" disabled={!connId}>
+          Go
+        </button>
+      </form>
+
+      {pending && (
+        <form className="inline-action-bar" onSubmit={submitAction}>
+          {pending.type === "delete" ? (
+            <>
+              <span className="inline-action-label" title={pending.entry.path}>
+                Delete {pending.entry.name}?
+              </span>
+              <button type="submit" className="btn btn-sm btn-danger">
+                Delete
+              </button>
+              <button type="button" className="btn btn-sm" onClick={() => setPending(null)}>
+                Cancel
+              </button>
+            </>
+          ) : (
+            <>
+              <input
+                autoFocus
+                value={actionInput}
+                onChange={(e) => setActionInput(e.target.value)}
+                placeholder={
+                  pending.type === "newFile"
+                    ? "New file name"
+                    : pending.type === "newDir"
+                    ? "New folder name"
+                    : "New name"
+                }
+              />
+              <button type="submit" className="btn btn-sm btn-primary">
+                OK
+              </button>
+              <button type="button" className="btn btn-sm" onClick={() => setPending(null)}>
+                ×
+              </button>
+            </>
+          )}
+        </form>
+      )}
+
+      <div className="tree-scroll">
+        {!connId ? (
+          <div className="empty-state">Select a host and click Connect to browse files over SFTP.</div>
+        ) : (
+          renderNodes(rootPath, 0)
+        )}
+      </div>
+    </div>
+  );
+};

@@ -1,0 +1,254 @@
+import React, { useEffect, useRef } from "react";
+import type * as MonacoType from "monaco-editor";
+import { AlertTriangle, RefreshCw, Save, X } from "lucide-react";
+import { detectLanguage, ensureMonacoSetup } from "../lib/monaco";
+
+export interface OpenTab {
+  path: string;
+  name: string;
+  content: string;
+  savedContent: string;
+  size: number;
+  remoteModTime?: number;
+  remoteChanged?: boolean;
+  remoteDeleted?: boolean;
+  truncated: boolean;
+  isBinary: boolean;
+  loading?: boolean;
+  saving?: boolean;
+}
+
+interface EditorPaneProps {
+  tabs: OpenTab[];
+  activePath: string | null;
+  onSelectTab: (path: string) => void;
+  onCloseTab: (path: string) => void;
+  onChangeContent: (path: string, content: string) => void;
+  onSaveTab: (path: string) => void;
+  onReloadTab: (path: string) => void;
+}
+
+export const EditorPane: React.FC<EditorPaneProps> = ({
+  tabs,
+  activePath,
+  onSelectTab,
+  onCloseTab,
+  onChangeContent,
+  onSaveTab,
+  onReloadTab
+}) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const editorRef = useRef<MonacoType.editor.IStandaloneCodeEditor | null>(null);
+  const modelsRef = useRef<Map<string, MonacoType.editor.ITextModel>>(new Map());
+  const activePathRef = useRef<string | null>(activePath);
+  const onChangeRef = useRef(onChangeContent);
+  const onSaveRef = useRef(onSaveTab);
+  const suppressChangeRef = useRef(false);
+
+  activePathRef.current = activePath;
+  onChangeRef.current = onChangeContent;
+  onSaveRef.current = onSaveTab;
+
+  const activeTab = tabs.find((t) => t.path === activePath) ?? null;
+
+  useEffect(() => {
+    const monaco = ensureMonacoSetup();
+    if (!containerRef.current) return;
+
+    const editor = monaco.editor.create(containerRef.current, {
+      theme: "zterm-dark",
+      automaticLayout: true,
+      minimap: { enabled: true },
+      fontSize: 13,
+      fontFamily: "Consolas, 'Cascadia Mono', 'Courier New', monospace",
+      scrollBeyondLastLine: false,
+      tabSize: 2,
+      renderWhitespace: "selection",
+      wordWrap: "off"
+    });
+    editorRef.current = editor;
+
+    const sub = editor.onDidChangeModelContent(() => {
+      if (suppressChangeRef.current) return;
+      const p = activePathRef.current;
+      if (!p) return;
+      onChangeRef.current(p, editor.getValue());
+    });
+
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
+      const p = activePathRef.current;
+      if (p) {
+        onSaveRef.current(p);
+      }
+    });
+
+    return () => {
+      sub.dispose();
+      editor.dispose();
+      for (const m of modelsRef.current.values()) {
+        m.dispose();
+      }
+      modelsRef.current.clear();
+      editorRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const monaco = ensureMonacoSetup();
+    const editor = editorRef.current;
+    if (!editor) return;
+
+    const currentPaths = new Set(tabs.map((t) => t.path));
+    for (const [p, model] of modelsRef.current.entries()) {
+      if (!currentPaths.has(p)) {
+        model.dispose();
+        modelsRef.current.delete(p);
+      }
+    }
+
+    if (!activeTab || activeTab.isBinary || activeTab.loading) {
+      editor.setModel(null);
+      return;
+    }
+
+    let model = modelsRef.current.get(activeTab.path);
+    const lang = detectLanguage(activeTab.path);
+    if (!model) {
+      const uri = monaco.Uri.parse(`inmemory://sftp${activeTab.path}`);
+      model = monaco.editor.getModel(uri) ?? monaco.editor.createModel(activeTab.content, lang, uri);
+      modelsRef.current.set(activeTab.path, model);
+    } else {
+      if (model.getValue() !== activeTab.content) {
+        const isCurrentModel = editor.getModel() === model;
+        const prevPos = isCurrentModel ? editor.getPosition() : null;
+        const prevScrollTop = isCurrentModel ? editor.getScrollTop() : 0;
+        suppressChangeRef.current = true;
+        model.setValue(activeTab.content);
+        suppressChangeRef.current = false;
+        if (isCurrentModel) {
+          if (prevPos) editor.setPosition(prevPos);
+          editor.setScrollTop(prevScrollTop);
+        }
+      }
+      if (model.getLanguageId() !== lang) {
+        monaco.editor.setModelLanguage(model, lang);
+      }
+    }
+
+    if (editor.getModel() !== model) {
+      suppressChangeRef.current = true;
+      editor.setModel(model);
+      suppressChangeRef.current = false;
+    }
+    editor.updateOptions({
+      readOnly: activeTab.truncated || activeTab.isBinary
+    });
+  }, [tabs, activeTab]);
+
+  const isDirty = (tab: OpenTab) => !tab.truncated && !tab.isBinary && tab.content !== tab.savedContent;
+
+  return (
+    <div className="editor-pane">
+      <div className="tab-bar">
+        {tabs.map((tab) => {
+          const dirty = isDirty(tab);
+          const isActive = tab.path === activePath;
+          return (
+            <div
+              key={tab.path}
+              className={`tab-item ${isActive ? "active" : ""}`}
+              title={tab.path}
+              onClick={() => onSelectTab(tab.path)}
+            >
+              <span className="tab-name">{tab.name}</span>
+              {dirty && <span className="dirty-dot" title="Unsaved changes">●</span>}
+              <button
+                className="tab-close"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onCloseTab(tab.path);
+                }}
+                title="Close tab"
+              >
+                <X size={12} />
+              </button>
+            </div>
+          );
+        })}
+      </div>
+
+      {activeTab && (
+        <div className="editor-toolbar">
+          <span className="editor-path" title={activeTab.path}>
+            {activeTab.path}
+          </span>
+          <div className="editor-toolbar-right">
+            <span className="badge">{detectLanguage(activeTab.path)}</span>
+            <span className="badge">{(activeTab.size / 1024).toFixed(1)} KB</span>
+            <button
+              className="btn btn-sm"
+              onClick={() => onReloadTab(activeTab.path)}
+              disabled={activeTab.loading}
+              title="Reload from remote"
+            >
+              <RefreshCw size={13} /> Reload
+            </button>
+            <button
+              className="btn btn-sm btn-primary"
+              onClick={() => onSaveTab(activeTab.path)}
+              disabled={activeTab.truncated || activeTab.isBinary || activeTab.saving || !isDirty(activeTab)}
+              title="Save to remote (Ctrl+S)"
+            >
+              <Save size={13} /> {activeTab.saving ? "Saving..." : "Save"}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {activeTab?.remoteDeleted && (
+        <div className="banner-warn">
+          <AlertTriangle size={14} />
+          <span>Remote file no longer exists on the server. Press Ctrl+S to recreate it, or close this tab.</span>
+        </div>
+      )}
+
+      {activeTab?.remoteChanged && (
+        <div className="banner-warn">
+          <AlertTriangle size={14} />
+          <span style={{ flex: 1 }}>Remote file changed on the server while you have unsaved local edits.</span>
+          <button className="btn btn-sm" onClick={() => onReloadTab(activeTab.path)}>
+            <RefreshCw size={12} /> Reload Remote
+          </button>
+        </div>
+      )}
+
+      {activeTab?.truncated && (
+        <div className="banner-warn">
+          <AlertTriangle size={14} />
+          <span>
+            File is larger than 2 MiB ({(activeTab.size / (1024 * 1024)).toFixed(2)} MiB). Showing tail in read-only mode to prevent accidental truncation.
+          </span>
+        </div>
+      )}
+
+      <div className="editor-body">
+        <div
+          ref={containerRef}
+          className="monaco-host"
+          style={{ display: activeTab && !activeTab.isBinary && !activeTab.loading ? "block" : "none" }}
+        />
+        {!activeTab && (
+          <div className="empty-state">
+            Click any file in the SFTP Explorer to view or edit it with Monaco Editor (Ctrl+S saves back over SFTP).
+          </div>
+        )}
+        {activeTab?.loading && <div className="empty-state">Loading {activeTab.path}...</div>}
+        {activeTab?.isBinary && (
+          <div className="empty-state">
+            Binary file ({(activeTab.size / 1024).toFixed(1)} KB) cannot be displayed in the text editor.
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

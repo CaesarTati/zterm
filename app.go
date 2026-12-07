@@ -1,0 +1,183 @@
+package main
+
+import (
+	"context"
+
+	"github.com/wailsapp/wails/v2/pkg/runtime"
+	"zterm/internal/sshclient"
+)
+
+// App exposes SSH, SFTP, and terminal operations to the Wails frontend.
+type App struct {
+	ctx        context.Context
+	manager    *sshclient.Manager
+	store      *sshclient.HostStore
+	workspaces *sshclient.WorkspaceStore
+}
+
+// NewApp creates a new App instance.
+func NewApp() *App {
+	store, _ := sshclient.NewHostStore()
+	workspaces, _ := sshclient.NewWorkspaceStore()
+	return &App{
+		manager:    sshclient.NewManager(),
+		store:      store,
+		workspaces: workspaces,
+	}
+}
+
+func (a *App) startup(ctx context.Context) {
+	a.ctx = ctx
+}
+
+func (a *App) shutdown(ctx context.Context) {
+	a.manager.CloseAll()
+}
+
+// ListSavedHosts returns saved custom hosts followed by entries parsed from ~/.ssh/config.
+func (a *App) ListSavedHosts() ([]sshclient.HostConfig, error) {
+	var all []sshclient.HostConfig
+	if a.store != nil {
+		saved, err := a.store.List()
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, saved...)
+	}
+	sshCfgHosts, err := sshclient.LoadDefaultSSHConfig()
+	if err == nil {
+		all = append(all, sshCfgHosts...)
+	}
+	return all, nil
+}
+
+// SaveHost persists a custom SSH host configuration.
+func (a *App) SaveHost(cfg sshclient.HostConfig) (sshclient.HostConfig, error) {
+	if a.store == nil {
+		var err error
+		a.store, err = sshclient.NewHostStore()
+		if err != nil {
+			return sshclient.HostConfig{}, err
+		}
+	}
+	return a.store.Save(cfg)
+}
+
+// DeleteHost deletes a saved custom SSH host configuration.
+func (a *App) DeleteHost(id string) error {
+	if a.store == nil {
+		return nil
+	}
+	return a.store.Delete(id)
+}
+
+// GetHostWorkspace returns the persisted workspace state (open files & root path) for a host.
+func (a *App) GetHostWorkspace(hostKey string) (sshclient.HostWorkspace, error) {
+	if a.workspaces == nil {
+		var err error
+		a.workspaces, err = sshclient.NewWorkspaceStore()
+		if err != nil {
+			return sshclient.HostWorkspace{}, err
+		}
+	}
+	return a.workspaces.Get(hostKey)
+}
+
+// SaveHostWorkspace persists the open files and root path for a host.
+func (a *App) SaveHostWorkspace(hostKey string, ws sshclient.HostWorkspace) error {
+	if a.workspaces == nil {
+		var err error
+		a.workspaces, err = sshclient.NewWorkspaceStore()
+		if err != nil {
+			return err
+		}
+	}
+	return a.workspaces.Save(hostKey, ws)
+}
+
+// Connect opens an SSH + SFTP connection.
+func (a *App) Connect(cfg sshclient.HostConfig) (*sshclient.ConnectResult, error) {
+	return a.manager.Connect(cfg)
+}
+
+// Disconnect closes the specified connection and its terminals.
+func (a *App) Disconnect(connID string) error {
+	return a.manager.Disconnect(connID)
+}
+
+// ListDir lazily lists one remote directory over SFTP.
+func (a *App) ListDir(connID, dirPath string) ([]sshclient.FileEntry, error) {
+	return a.manager.ListDir(connID, dirPath)
+}
+
+// ReadFile reads a remote file (up to maxBytes; 0 defaults to 2 MiB).
+func (a *App) ReadFile(connID, filePath string, maxBytes int64) (*sshclient.FileContent, error) {
+	return a.manager.ReadFile(connID, filePath, maxBytes)
+}
+
+// StatFile returns lightweight metadata for a remote file.
+func (a *App) StatFile(connID, filePath string) (*sshclient.FileStat, error) {
+	return a.manager.StatFile(connID, filePath)
+}
+
+// WriteFile writes content back to a remote file.
+func (a *App) WriteFile(connID, filePath, content string) error {
+	return a.manager.WriteFile(connID, filePath, content)
+}
+
+// CreateDir creates a remote directory.
+func (a *App) CreateDir(connID, dirPath string) error {
+	return a.manager.CreateDir(connID, dirPath)
+}
+
+// CreateFile creates an empty remote file.
+func (a *App) CreateFile(connID, filePath string) error {
+	return a.manager.CreateFile(connID, filePath)
+}
+
+// RenamePath renames or moves a remote file or directory.
+func (a *App) RenamePath(connID, oldPath, newPath string) error {
+	return a.manager.RenamePath(connID, oldPath, newPath)
+}
+
+// DeletePath deletes a remote file or directory recursively.
+func (a *App) DeletePath(connID, targetPath string) error {
+	return a.manager.DeletePath(connID, targetPath)
+}
+
+// OpenTerminal starts an interactive PTY shell and emits term:data:<id> / term:exit:<id> events.
+func (a *App) OpenTerminal(connID string, cols, rows int) (string, error) {
+	var termID string
+	var err error
+	termID, err = a.manager.OpenTerminal(
+		connID,
+		cols,
+		rows,
+		func(b64 string) {
+			if a.ctx != nil && termID != "" {
+				runtime.EventsEmit(a.ctx, "term:data:"+termID, b64)
+			}
+		},
+		func(reason string) {
+			if a.ctx != nil && termID != "" {
+				runtime.EventsEmit(a.ctx, "term:exit:"+termID, reason)
+			}
+		},
+	)
+	return termID, err
+}
+
+// WriteTerminal sends input to an active terminal session.
+func (a *App) WriteTerminal(termID, data string) error {
+	return a.manager.WriteTerminal(termID, data)
+}
+
+// ResizeTerminal resizes an active terminal PTY.
+func (a *App) ResizeTerminal(termID string, cols, rows int) error {
+	return a.manager.ResizeTerminal(termID, cols, rows)
+}
+
+// CloseTerminal closes a terminal session.
+func (a *App) CloseTerminal(termID string) error {
+	return a.manager.CloseTerminal(termID)
+}
