@@ -91,6 +91,7 @@ export interface OpenTab {
   isBinary: boolean;
   loading?: boolean;
   saving?: boolean;
+  preview?: boolean;
 }
 
 interface EditorPaneProps {
@@ -99,6 +100,7 @@ interface EditorPaneProps {
   activePath: string | null;
   onSelectTab: (path: string) => void;
   onCloseTab: (path: string) => void;
+  onPinTab: (path: string) => void;
   onChangeContent: (path: string, content: string) => void;
   onSaveTab: (path: string) => void;
   onReloadTab: (path: string) => void;
@@ -111,6 +113,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   activePath,
   onSelectTab,
   onCloseTab,
+  onPinTab,
   onChangeContent,
   onSaveTab,
   onReloadTab,
@@ -331,9 +334,12 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
           return (
             <div
               key={tab.path}
-              className={`tab-item ${isActive ? "active" : ""}`}
+              className={`tab-item ${isActive ? "active" : ""} ${tab.preview ? "preview" : ""}`}
               title={tab.path}
               onClick={() => onSelectTab(tab.path)}
+              onDoubleClick={() => {
+                if (tab.preview) onPinTab(tab.path);
+              }}
             >
               <span className="tab-name">{tab.name}</span>
               {pathHint && <span className="tab-path-hint">{pathHint}</span>}

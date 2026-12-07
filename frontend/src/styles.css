@@ -469,6 +469,10 @@ body,
   border-top: 2px solid #3b82f6;
 }
 
+.tab-item.preview .tab-name {
+  font-style: italic;
+}
+
 .tab-path-hint {
   font-size: 11px;
   color: #71717a;

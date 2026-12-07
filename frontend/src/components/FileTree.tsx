@@ -20,7 +20,7 @@ interface FileTreeProps {
   rootPath: string;
   activeFilePath: string | null;
   onRootPathChange: (nextPath: string) => void;
-  onOpenFile: (path: string) => void;
+  onOpenFile: (path: string, options?: { preview?: boolean }) => void;
   onCdTerminal: (dirPath: string) => void;
   onError: (msg: string) => void;
 }
@@ -146,7 +146,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
         const target = joinPosix(pending.baseDir, name);
         await backend.createFile(connId, target);
         await loadDir(pending.baseDir);
-        onOpenFile(target);
+        onOpenFile(target, { preview: false });
       } else if (pending.type === "newDir") {
         const name = actionInput.trim();
         if (!name) return;
@@ -206,12 +206,14 @@ export const FileTree: React.FC<FileTreeProps> = ({
               if (entry.isDir) {
                 toggleDir(entry);
               } else {
-                onOpenFile(entry.path);
+                onOpenFile(entry.path, { preview: true });
               }
             }}
             onDoubleClick={() => {
               if (entry.isDir) {
                 navigateTo(entry.path);
+              } else {
+                onOpenFile(entry.path, { preview: false });
               }
             }}
           >

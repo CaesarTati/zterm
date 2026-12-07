@@ -151,10 +151,11 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     if (!connId || !connectedHostKey || !workspaceReadyRef.current) return;
+    const pinnedTabs = tabs.filter((t) => !t.preview);
     backend
       .saveHostWorkspace(connectedHostKey, {
-        openFiles: tabs.map((t) => t.path),
-        activeFile: activeFilePath ?? "",
+        openFiles: pinnedTabs.map((t) => t.path),
+        activeFile: pinnedTabs.some((t) => t.path === activeFilePath) ? activeFilePath ?? "" : "",
         rootPath
       })
       .catch(() => {});
@@ -179,7 +180,7 @@ export const App: React.FC = () => {
   };
 
   const loadFileIntoTab = useCallback(
-    async (filePath: string) => {
+    async (filePath: string, preview = false) => {
       if (!connId) return;
       const name = filePath.split("/").pop() || filePath;
       setTabs((prev) => {
@@ -187,19 +188,24 @@ export const App: React.FC = () => {
         if (exists) {
           return prev.map((t) => (t.path === filePath ? { ...t, loading: true } : t));
         }
-        return [
-          ...prev,
-          {
-            path: filePath,
-            name,
-            content: "",
-            savedContent: "",
-            size: 0,
-            truncated: false,
-            isBinary: false,
-            loading: true
+        const nextTab: OpenTab = {
+          path: filePath,
+          name,
+          content: "",
+          savedContent: "",
+          size: 0,
+          truncated: false,
+          isBinary: false,
+          loading: true,
+          preview
+        };
+        if (preview) {
+          const previewIdx = prev.findIndex((t) => t.preview);
+          if (previewIdx !== -1) {
+            return prev.map((t, idx) => (idx === previewIdx ? nextTab : t));
           }
-        ];
+        }
+        return [...prev, nextTab];
       });
       setActiveFilePath(filePath);
       try {
@@ -231,16 +237,24 @@ export const App: React.FC = () => {
   );
 
   const handleOpenFile = useCallback(
-    (filePath: string) => {
-      const existing = tabs.find((t) => t.path === filePath);
+    (filePath: string, options?: { preview?: boolean }) => {
+      const preview = options?.preview ?? false;
+      const existing = tabsRef.current.find((t) => t.path === filePath);
       if (existing) {
+        if (!preview && existing.preview) {
+          setTabs((prev) => prev.map((t) => (t.path === filePath ? { ...t, preview: false } : t)));
+        }
         setActiveFilePath(filePath);
         return;
       }
-      loadFileIntoTab(filePath);
+      loadFileIntoTab(filePath, preview);
     },
-    [tabs, loadFileIntoTab]
+    [loadFileIntoTab]
   );
+
+  const handlePinTab = useCallback((filePath: string) => {
+    setTabs((prev) => prev.map((t) => (t.path === filePath && t.preview ? { ...t, preview: false } : t)));
+  }, []);
 
   const handleSaveTab = useCallback(
     async (filePath: string) => {
@@ -533,8 +547,9 @@ export const App: React.FC = () => {
               activePath={activeFilePath}
               onSelectTab={setActiveFilePath}
               onCloseTab={handleCloseTab}
+              onPinTab={handlePinTab}
               onChangeContent={(p, content) =>
-                setTabs((prev) => prev.map((t) => (t.path === p ? { ...t, content } : t)))
+                setTabs((prev) => prev.map((t) => (t.path === p ? { ...t, content, preview: false } : t)))
               }
               onSaveTab={handleSaveTab}
               onReloadTab={loadFileIntoTab}
