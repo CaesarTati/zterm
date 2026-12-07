@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <!-- Soft outer drop shadow staying cleanly inside the 48px margin -->
+    <filter id="tile-shadow" x="0" y="0" width="1024" height="1024" filterUnits="userSpaceOnUse">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#000000" flood-opacity="0.45" />
+    </filter>
+
+    <!-- Subtle electric-blue glow behind the Z mark -->
+    <filter id="z-glow" x="140" y="140" width="744" height="744" filterUnits="userSpaceOnUse">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="24" result="blur" />
+      <feFlood flood-color="#3b82f6" flood-opacity="0.38" result="color" />
+      <feComposite in="color" in2="blur" operator="in" result="glow" />
+      <feMerge>
+        <feMergeNode in="glow" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+
+    <!-- Subtle cyan glow behind the terminal cursor block -->
+    <filter id="cursor-glow" x="580" y="590" width="250" height="240" filterUnits="userSpaceOnUse">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="16" result="blur" />
+      <feFlood flood-color="#38bdf8" flood-opacity="0.45" result="color" />
+      <feComposite in="color" in2="blur" operator="in" result="glow" />
+      <feMerge>
+        <feMergeNode in="glow" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+
+    <!-- Clip path for inner tile surface -->
+    <clipPath id="tile-clip">
+      <rect x="48" y="48" width="928" height="928" rx="212" ry="212" />
+    </clipPath>
+
+    <!-- Obsidian-zinc dark tile background gradient -->
+    <linearGradient id="tile-bg" x1="512" y1="48" x2="512" y2="976" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1f222b" />
+      <stop offset="52%" stop-color="#141418" />
+      <stop offset="100%" stop-color="#0c0d11" />
+    </linearGradient>
+
+    <!-- Centered ambient blue glow inside tile -->
+    <radialGradient id="ambient-glow" cx="512" cy="500" r="460" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3b82f6" stop-opacity="0.22" />
+      <stop offset="55%" stop-color="#2563eb" stop-opacity="0.08" />
+      <stop offset="100%" stop-color="#141418" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Subtle top glass rim gradient -->
+    <linearGradient id="rim-stroke" x1="512" y1="48" x2="512" y2="976" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.22" />
+      <stop offset="50%" stop-color="#60a5fa" stop-opacity="0.14" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.05" />
+    </linearGradient>
+
+    <!-- Main Z electric blue gradient -->
+    <linearGradient id="z-grad" x1="264" y1="272" x2="620" y2="752" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8" />
+      <stop offset="48%" stop-color="#3b82f6" />
+      <stop offset="100%" stop-color="#1d4ed8" />
+    </linearGradient>
+
+    <!-- Subtle top/diagonal sheen on Z -->
+    <linearGradient id="z-sheen" x1="512" y1="272" x2="512" y2="752" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.24" />
+      <stop offset="40%" stop-color="#ffffff" stop-opacity="0.04" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+    </linearGradient>
+
+    <!-- Terminal cursor block cyan gradient -->
+    <linearGradient id="cursor-grad" x1="652" y1="666" x2="760" y2="752" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7dd3fc" />
+      <stop offset="100%" stop-color="#38bdf8" />
+    </linearGradient>
+  </defs>
+
+  <!-- Base squircle tile with drop shadow -->
+  <rect x="48" y="48" width="928" height="928" rx="212" ry="212" fill="url(#tile-bg)" filter="url(#tile-shadow)" />
+
+  <!-- Ambient radial glow clipped inside the tile -->
+  <g clip-path="url(#tile-clip)">
+    <rect x="48" y="48" width="928" height="928" fill="url(#ambient-glow)" />
+  </g>
+
+  <!-- Crisp glass rim border -->
+  <rect x="49.5" y="49.5" width="925" height="925" rx="210.5" ry="210.5" fill="none" stroke="url(#rim-stroke)" stroke-width="3" />
+
+  <!-- Stylized geometric Z body -->
+  <g filter="url(#z-glow)">
+    <path d="M 280 272 H 744 Q 760 272 760 288 V 344 Q 760 358 749 367 L 394 666 H 600 Q 616 666 616 682 V 736 Q 616 752 600 752 H 280 Q 264 752 264 736 V 680 Q 264 666 275 657 L 630 358 H 280 Q 264 358 264 342 V 288 Q 264 272 280 272 Z" fill="url(#z-grad)" />
+    <path d="M 280 272 H 744 Q 760 272 760 288 V 344 Q 760 358 749 367 L 394 666 H 600 Q 616 666 616 682 V 736 Q 616 752 600 752 H 280 Q 264 752 264 736 V 680 Q 264 666 275 657 L 630 358 H 280 Q 264 358 264 342 V 288 Q 264 272 280 272 Z" fill="url(#z-sheen)" />
+  </g>
+
+  <!-- Terminal cursor block completing the Z silhouette -->
+  <g filter="url(#cursor-glow)">
+    <rect x="652" y="666" width="108" height="86" rx="18" ry="18" fill="url(#cursor-grad)" />
+  </g>
+</svg>
