@@ -241,6 +241,17 @@ body,
   min-height: 0;
 }
 
+.sidebar-pane.drop-enabled {
+  --wails-drop-target: drop;
+}
+
+.sidebar-pane.wails-drop-target-active,
+.sidebar-pane.drop-active {
+  outline: 1px dashed #3b82f6;
+  outline-offset: -2px;
+  background: rgba(59, 130, 246, 0.06);
+}
+
 .pane-header {
   height: 34px;
   padding: 0 10px;
@@ -301,6 +312,18 @@ body,
   flex-shrink: 0;
 }
 
+.upload-status-bar {
+  padding: 5px 8px;
+  background: rgba(30, 58, 138, 0.35);
+  border-bottom: 1px solid rgba(59, 130, 246, 0.3);
+  color: #93c5fd;
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .inline-action-label {
   flex: 1;
   overflow: hidden;
@@ -341,6 +364,13 @@ body,
 
 .tree-row.active-file {
   color: #60a5fa;
+}
+
+.tree-row.drop-target {
+  background: rgba(59, 130, 246, 0.24);
+  outline: 1px dashed #60a5fa;
+  outline-offset: -1px;
+  color: #ffffff;
 }
 
 .tree-caret {

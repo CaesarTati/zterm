@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -68,6 +68,21 @@ export const FileTree: React.FC<FileTreeProps> = ({
   const [selectedEntry, setSelectedEntry] = useState<FileEntry | null>(null);
   const [pending, setPending] = useState<PendingAction | null>(null);
   const [actionInput, setActionInput] = useState("");
+  const [uploading, setUploading] = useState(false);
+  const [uploadStatus, setUploadStatus] = useState<string | null>(null);
+  const [dropTargetDir, setDropTargetDir] = useState<string | null>(null);
+
+  const connIdRef = useRef(connId);
+  const rootPathRef = useRef(rootPath);
+  const uploadingRef = useRef(uploading);
+  const onErrorRef = useRef(onError);
+  const lastHoverDirRef = useRef<string | null>(null);
+  const statusTimerRef = useRef<number | null>(null);
+
+  connIdRef.current = connId;
+  rootPathRef.current = rootPath;
+  uploadingRef.current = uploading;
+  onErrorRef.current = onError;
 
   useEffect(() => {
     setPathInput(rootPath);
@@ -89,12 +104,87 @@ export const FileTree: React.FC<FileTreeProps> = ({
     [connId, onError]
   );
 
+  const loadDirRef = useRef(loadDir);
+  loadDirRef.current = loadDir;
+
+  const resolveDirFromRow = (row: Element | null): string => {
+    if (!row) return rootPathRef.current;
+    const entryPath = row.getAttribute("data-entry-path");
+    const isDir = row.getAttribute("data-entry-isdir") === "true";
+    if (!entryPath) return rootPathRef.current;
+    return isDir ? entryPath : parentDirOf(entryPath);
+  };
+
+  useEffect(() => {
+    backend.onFileDrop(async (x, y, paths) => {
+      const currentConnId = connIdRef.current;
+      if (!currentConnId || !paths || paths.length === 0 || uploadingRef.current) {
+        return;
+      }
+
+      const dpr = window.devicePixelRatio || 1;
+      const directHit = document.elementFromPoint(x, y)?.closest(".tree-row") ?? null;
+      const scaledHit =
+        !directHit && dpr !== 1 ? document.elementFromPoint(x / dpr, y / dpr)?.closest(".tree-row") ?? null : null;
+      const targetDir = directHit
+        ? resolveDirFromRow(directHit)
+        : scaledHit
+        ? resolveDirFromRow(scaledHit)
+        : lastHoverDirRef.current ?? rootPathRef.current;
+
+      lastHoverDirRef.current = null;
+      setDropTargetDir(null);
+
+      if (statusTimerRef.current !== null) {
+        window.clearTimeout(statusTimerRef.current);
+        statusTimerRef.current = null;
+      }
+
+      uploadingRef.current = true;
+      setUploading(true);
+      setUploadStatus(`Uploading ${paths.length} item(s) to ${targetDir}...`);
+
+      try {
+        const res = await backend.uploadPaths(currentConnId, targetDir, paths);
+        setExpanded((prev) => ({ ...prev, [targetDir]: true }));
+        await loadDirRef.current(targetDir);
+
+        const parts = [`Uploaded ${res.filesUploaded} file(s)`];
+        if (res.dirsCreated > 0) {
+          parts.push(`${res.dirsCreated} folder(s)`);
+        }
+        setUploadStatus(`${parts.join(", ")} to ${targetDir}`);
+        statusTimerRef.current = window.setTimeout(() => {
+          setUploadStatus(null);
+          statusTimerRef.current = null;
+        }, 3000);
+      } catch (err) {
+        setUploadStatus(null);
+        onErrorRef.current(err instanceof Error ? err.message : String(err));
+      } finally {
+        uploadingRef.current = false;
+        setUploading(false);
+      }
+    }, true);
+
+    return () => {
+      backend.onFileDropOff();
+      if (statusTimerRef.current !== null) {
+        window.clearTimeout(statusTimerRef.current);
+        statusTimerRef.current = null;
+      }
+    };
+  }, []);
+
   useEffect(() => {
     if (!connId) {
       setDirMap({});
       setExpanded({});
       setSelectedEntry(null);
       setPending(null);
+      setDropTargetDir(null);
+      setUploadStatus(null);
+      lastHoverDirRef.current = null;
       return;
     }
     setDirMap({});
@@ -195,10 +285,15 @@ export const FileTree: React.FC<FileTreeProps> = ({
       const isOpen = !!expanded[entry.path];
       const isSelected = selectedEntry?.path === entry.path;
       const isActive = activeFilePath === entry.path;
+      const isDropTarget = entry.isDir && dropTargetDir === entry.path;
       return (
         <React.Fragment key={entry.path}>
           <div
-            className={`tree-row ${isSelected ? "selected" : ""} ${isActive ? "active-file" : ""}`}
+            className={`tree-row ${isSelected ? "selected" : ""} ${isActive ? "active-file" : ""} ${
+              isDropTarget ? "drop-target" : ""
+            }`}
+            data-entry-path={entry.path}
+            data-entry-isdir={entry.isDir ? "true" : "false"}
             style={{ paddingLeft: 6 + depth * 14 }}
             title={`${entry.path} (${entry.mode}, ${formatBytes(entry.size)})`}
             onClick={() => {
@@ -241,7 +336,29 @@ export const FileTree: React.FC<FileTreeProps> = ({
   };
 
   return (
-    <div className="sidebar-pane">
+    <div
+      className={`sidebar-pane ${connId ? "drop-enabled" : ""} ${dropTargetDir ? "drop-active" : ""}`}
+      onDragOver={(e) => {
+        if (!connId) return;
+        e.preventDefault();
+        const row = (e.target as HTMLElement).closest(".tree-row");
+        const nextDir = resolveDirFromRow(row);
+        lastHoverDirRef.current = nextDir;
+        if (dropTargetDir !== nextDir) {
+          setDropTargetDir(nextDir);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+          lastHoverDirRef.current = null;
+          setDropTargetDir(null);
+        }
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        setDropTargetDir(null);
+      }}
+    >
       <div className="pane-header">
         <span className="pane-title">SFTP EXPLORER</span>
         <div className="pane-actions">
@@ -321,6 +438,12 @@ export const FileTree: React.FC<FileTreeProps> = ({
           Go
         </button>
       </form>
+
+      {uploadStatus && (
+        <div className="upload-status-bar" title={uploadStatus}>
+          {uploadStatus}
+        </div>
+      )}
 
       {pending && (
         <form className="inline-action-bar" onSubmit={submitAction}>

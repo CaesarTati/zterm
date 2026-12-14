@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"os"
 	"os/user"
@@ -632,6 +633,126 @@ func deleteRecursive(client *sftp.Client, target string) error {
 		}
 	}
 	return client.RemoveDirectory(target)
+}
+
+// UploadResult summarizes a batch SFTP upload operation.
+type UploadResult struct {
+	FilesUploaded int   `json:"filesUploaded"`
+	DirsCreated   int   `json:"dirsCreated"`
+	BytesUploaded int64 `json:"bytesUploaded"`
+}
+
+// UploadPaths recursively uploads local files and directories into targetDir over SFTP.
+func (m *Manager) UploadPaths(connID, targetDir string, localPaths []string) (*UploadResult, error) {
+	c, err := m.getConn(connID)
+	if err != nil {
+		return nil, err
+	}
+	baseRemote := NormalizeRemotePath(targetDir)
+	if err := c.sftpClient.MkdirAll(baseRemote); err != nil {
+		return nil, fmt.Errorf("mkdir %s: %w", baseRemote, err)
+	}
+
+	res := &UploadResult{}
+	for _, lp := range localPaths {
+		lp = strings.TrimSpace(lp)
+		if lp == "" {
+			continue
+		}
+		info, err := os.Stat(lp)
+		if err != nil {
+			return res, fmt.Errorf("stat local %s: %w", lp, err)
+		}
+		baseName := filepath.Base(lp)
+		if baseName == "" || baseName == "." || baseName == string(filepath.Separator) {
+			continue
+		}
+
+		if !info.IsDir() {
+			remotePath := path.Join(baseRemote, baseName)
+			written, err := uploadSingleFile(c.sftpClient, lp, remotePath)
+			if err != nil {
+				return res, err
+			}
+			res.FilesUploaded++
+			res.BytesUploaded += written
+			continue
+		}
+
+		remoteRoot := path.Join(baseRemote, baseName)
+		if err := c.sftpClient.MkdirAll(remoteRoot); err != nil {
+			return res, fmt.Errorf("mkdir %s: %w", remoteRoot, err)
+		}
+		res.DirsCreated++
+
+		walkErr := filepath.WalkDir(lp, func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			rel, err := filepath.Rel(lp, p)
+			if err != nil {
+				return err
+			}
+			if rel == "." {
+				return nil
+			}
+			remotePath := path.Join(remoteRoot, filepath.ToSlash(rel))
+			if d.IsDir() {
+				if err := c.sftpClient.MkdirAll(remotePath); err != nil {
+					return fmt.Errorf("mkdir %s: %w", remotePath, err)
+				}
+				res.DirsCreated++
+				return nil
+			}
+			fi, err := os.Stat(p)
+			if err != nil {
+				return fmt.Errorf("stat local %s: %w", p, err)
+			}
+			if fi.IsDir() {
+				if err := c.sftpClient.MkdirAll(remotePath); err != nil {
+					return fmt.Errorf("mkdir %s: %w", remotePath, err)
+				}
+				res.DirsCreated++
+				return nil
+			}
+			if err := c.sftpClient.MkdirAll(path.Dir(remotePath)); err != nil {
+				return fmt.Errorf("mkdir %s: %w", path.Dir(remotePath), err)
+			}
+			written, err := uploadSingleFile(c.sftpClient, p, remotePath)
+			if err != nil {
+				return err
+			}
+			res.FilesUploaded++
+			res.BytesUploaded += written
+			return nil
+		})
+		if walkErr != nil {
+			return res, walkErr
+		}
+	}
+	return res, nil
+}
+
+func uploadSingleFile(client *sftp.Client, localPath, remotePath string) (int64, error) {
+	src, err := os.Open(localPath)
+	if err != nil {
+		return 0, fmt.Errorf("open local %s: %w", localPath, err)
+	}
+	defer src.Close()
+
+	dst, err := client.OpenFile(remotePath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
+	if err != nil {
+		return 0, fmt.Errorf("open remote %s: %w", remotePath, err)
+	}
+	n, copyErr := io.Copy(dst, src)
+	closeErr := dst.Close()
+	if copyErr != nil {
+		return n, fmt.Errorf("upload %s: %w", remotePath, copyErr)
+	}
+	if closeErr != nil {
+		return n, fmt.Errorf("close remote %s: %w", remotePath, closeErr)
+	}
+	return n, nil
 }
 
 // OpenTerminal starts an interactive PTY shell over the existing SSH connection.

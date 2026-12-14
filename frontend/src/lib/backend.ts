@@ -49,6 +49,12 @@ export interface HostWorkspace {
   rootPath: string;
 }
 
+export interface UploadResult {
+  filesUploaded: number;
+  dirsCreated: number;
+  bytesUploaded: number;
+}
+
 interface WailsApp {
   ListSavedHosts(): Promise<HostConfig[]>;
   SaveHost(cfg: HostConfig): Promise<HostConfig>;
@@ -67,6 +73,7 @@ interface WailsApp {
   CreateFile(connId: string, filePath: string): Promise<void>;
   RenamePath(connId: string, oldPath: string, newPath: string): Promise<void>;
   DeletePath(connId: string, targetPath: string): Promise<void>;
+  UploadPaths(connId: string, targetDir: string, localPaths: string[]): Promise<UploadResult>;
   OpenTerminal(connId: string, cols: number, rows: number): Promise<string>;
   WriteTerminal(termId: string, data: string): Promise<void>;
   ResizeTerminal(termId: string, cols: number, rows: number): Promise<void>;
@@ -76,6 +83,8 @@ interface WailsApp {
 interface WailsRuntime {
   EventsOn(eventName: string, callback: (...data: unknown[]) => void): () => void;
   EventsOff(eventName: string): void;
+  OnFileDrop?: (callback: (x: number, y: number, paths: string[]) => void, useDropTarget: boolean) => void;
+  OnFileDropOff?: () => void;
 }
 
 declare global {
@@ -115,6 +124,8 @@ export const backend = {
   createFile: (connId: string, filePath: string) => getApp().CreateFile(connId, filePath),
   renamePath: (connId: string, oldPath: string, newPath: string) => getApp().RenamePath(connId, oldPath, newPath),
   deletePath: (connId: string, targetPath: string) => getApp().DeletePath(connId, targetPath),
+  uploadPaths: (connId: string, targetDir: string, localPaths: string[]) =>
+    getApp().UploadPaths(connId, targetDir, localPaths),
   openTerminal: (connId: string, cols: number, rows: number) => getApp().OpenTerminal(connId, cols, rows),
   writeTerminal: (termId: string, data: string) => getApp().WriteTerminal(termId, data),
   resizeTerminal: (termId: string, cols: number, rows: number) => getApp().ResizeTerminal(termId, cols, rows),
@@ -127,5 +138,11 @@ export const backend = {
   },
   eventsOff: (eventName: string) => {
     window.runtime?.EventsOff?.(eventName);
+  },
+  onFileDrop: (callback: (x: number, y: number, paths: string[]) => void, useDropTarget = true) => {
+    window.runtime?.OnFileDrop?.(callback, useDropTarget);
+  },
+  onFileDropOff: () => {
+    window.runtime?.OnFileDropOff?.();
   }
 };

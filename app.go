@@ -175,6 +175,11 @@ func (a *App) DeletePath(connID, targetPath string) error {
 	return a.manager.DeletePath(connID, targetPath)
 }
 
+// UploadPaths recursively uploads local files and folders into targetDir over SFTP.
+func (a *App) UploadPaths(connID, targetDir string, localPaths []string) (*sshclient.UploadResult, error) {
+	return a.manager.UploadPaths(connID, targetDir, localPaths)
+}
+
 // OpenTerminal starts an interactive PTY shell and emits term:data:<id> / term:exit:<id> events.
 func (a *App) OpenTerminal(connID string, cols, rows int) (string, error) {
 	var termID string
