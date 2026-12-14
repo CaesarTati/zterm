@@ -55,6 +55,8 @@ interface WailsApp {
   DeleteHost(id: string): Promise<void>;
   GetHostWorkspace(hostKey: string): Promise<HostWorkspace>;
   SaveHostWorkspace(hostKey: string, ws: HostWorkspace): Promise<void>;
+  GetLastHostID(): Promise<string>;
+  SaveLastHostID(hostID: string): Promise<void>;
   Connect(cfg: HostConfig): Promise<ConnectResult>;
   Disconnect(connId: string): Promise<void>;
   ListDir(connId: string, dirPath: string): Promise<FileEntry[]>;
@@ -101,6 +103,8 @@ export const backend = {
   deleteHost: (id: string) => getApp().DeleteHost(id),
   getHostWorkspace: (hostKey: string) => getApp().GetHostWorkspace(hostKey),
   saveHostWorkspace: (hostKey: string, ws: HostWorkspace) => getApp().SaveHostWorkspace(hostKey, ws),
+  getLastHostID: () => getApp().GetLastHostID(),
+  saveLastHostID: (hostID: string) => getApp().SaveLastHostID(hostID),
   connect: (cfg: HostConfig) => getApp().Connect(cfg),
   disconnect: (connId: string) => getApp().Disconnect(connId),
   listDir: (connId: string, dirPath: string) => getApp().ListDir(connId, dirPath),

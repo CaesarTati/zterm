@@ -115,6 +115,16 @@ func (a *App) SaveHostWorkspace(hostKey string, ws sshclient.HostWorkspace) erro
 	return a.workspaces.Save(hostKey, ws)
 }
 
+// GetLastHostID returns the last connected host ID persisted in ~/.zterm/last_host.json.
+func (a *App) GetLastHostID() string {
+	return loadLastHostID()
+}
+
+// SaveLastHostID persists the last connected host ID to ~/.zterm/last_host.json.
+func (a *App) SaveLastHostID(hostID string) error {
+	return saveLastHostID(hostID)
+}
+
 // Connect opens an SSH + SFTP connection.
 func (a *App) Connect(cfg sshclient.HostConfig) (*sshclient.ConnectResult, error) {
 	return a.manager.Connect(cfg)

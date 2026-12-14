@@ -35,11 +35,16 @@ export const App: React.FC = () => {
 
   const refreshHosts = useCallback(async (preferId?: string) => {
     try {
-      const list = (await backend.listSavedHosts()) ?? [];
+      const [listRes, lastHostId] = await Promise.all([
+        backend.listSavedHosts(),
+        backend.getLastHostID().catch(() => "")
+      ]);
+      const list = listRes ?? [];
       setHosts(list);
       setSelectedHostId((prev) => {
         if (preferId && list.some((h) => h.id === preferId)) return preferId;
         if (prev && list.some((h) => h.id === prev)) return prev;
+        if (lastHostId && list.some((h) => h.id === lastHostId)) return lastHostId;
         return list[0]?.id ?? "";
       });
     } catch (e) {
@@ -76,6 +81,8 @@ export const App: React.FC = () => {
         setActiveFilePath(null);
       }
       const res = await backend.connect(cfg);
+      backend.saveLastHostID(cfg.id).catch(() => {});
+      setSelectedHostId(cfg.id);
       const hostKey = `${cfg.user}@${cfg.host}:${cfg.port}`;
       const ws = await backend.getHostWorkspace(hostKey).catch(() => null);
 
