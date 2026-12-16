@@ -84,16 +84,21 @@ const SingleTerminal: React.FC<{
     fitRef.current = fitAddon;
 
     term.attachCustomKeyEventHandler((ev) => {
-      if (ev.type === "keydown" && ev.ctrlKey && !ev.shiftKey && !ev.altKey) {
-        if (ev.code === "KeyC" && term.hasSelection()) {
+      if (ev.type === "keydown" && ev.ctrlKey && !ev.altKey) {
+        if (!ev.shiftKey && ev.code === "KeyC" && term.hasSelection()) {
+          ev.preventDefault();
           navigator.clipboard?.writeText(term.getSelection()).catch(() => {});
           return false;
         }
-        if (ev.code === "KeyV") {
+        if (!ev.shiftKey && ev.code === "KeyV") {
+          return false;
+        }
+        if (ev.shiftKey && ev.code === "KeyV") {
+          ev.preventDefault();
           navigator.clipboard
             ?.readText()
             .then((txt) => {
-              if (txt) backend.writeTerminal(termId, txt).catch(() => {});
+              if (txt) term.paste(txt);
             })
             .catch(() => {});
           return false;
@@ -166,7 +171,7 @@ const SingleTerminal: React.FC<{
         navigator.clipboard
           ?.readText()
           .then((txt) => {
-            if (txt) backend.writeTerminal(termId, txt).catch(() => {});
+            if (txt) termRef.current?.paste(txt);
           })
           .catch(() => {});
       }}

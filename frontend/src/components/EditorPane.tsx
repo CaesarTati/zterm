@@ -1,7 +1,21 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import type * as MonacoType from "monaco-editor";
 import { AlertTriangle, RefreshCw, Save, X } from "lucide-react";
+import { backend } from "../lib/backend";
 import { detectLanguage, ensureMonacoSetup } from "../lib/monaco";
+
+function getEditorSelectionText(editor: MonacoType.editor.IStandaloneCodeEditor): string {
+  const model = editor.getModel();
+  const selections = editor.getSelections();
+  if (!model || !selections || selections.length === 0) return "";
+  const eol = model.getEOL();
+  const nonEmpty = selections.filter((s) => !s.isEmpty());
+  if (nonEmpty.length > 0) {
+    return nonEmpty.map((s) => model.getValueInRange(s)).join(eol);
+  }
+  const lineNumber = selections[0].positionLineNumber;
+  return model.getLineContent(lineNumber) + eol;
+}
 
 function isEditorNearBottom(editor: MonacoType.editor.IStandaloneCodeEditor): {
   scrollable: boolean;
@@ -183,9 +197,10 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
 
   useEffect(() => {
     const monaco = ensureMonacoSetup();
-    if (!containerRef.current) return;
+    const hostEl = containerRef.current;
+    if (!hostEl) return;
 
-    const editor = monaco.editor.create(containerRef.current, {
+    const editor = monaco.editor.create(hostEl, {
       theme: "zterm-dark",
       automaticLayout: true,
       minimap: { enabled: true },
@@ -218,7 +233,56 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
       }
     });
 
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyC, () => {
+      const text = getEditorSelectionText(editor);
+      if (text) {
+        backend.clipboardSetText(text).catch(() => {});
+      }
+    });
+
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyX, () => {
+      const text = getEditorSelectionText(editor);
+      if (text) {
+        backend.clipboardSetText(text).catch(() => {});
+      }
+      if (editor.getOption(monaco.editor.EditorOption.readOnly)) return;
+      const model = editor.getModel();
+      const selections = editor.getSelections();
+      if (!model || !selections || selections.length === 0) return;
+      const nonEmpty = selections.filter((s) => !s.isEmpty());
+      const edits =
+        nonEmpty.length > 0
+          ? nonEmpty.map((s) => ({ range: s, text: "" }))
+          : (() => {
+              const line = selections[0].positionLineNumber;
+              if (line < model.getLineCount()) {
+                return [{ range: new monaco.Range(line, 1, line + 1, 1), text: "" }];
+              }
+              if (line > 1) {
+                return [
+                  {
+                    range: new monaco.Range(line - 1, model.getLineMaxColumn(line - 1), line, model.getLineMaxColumn(line)),
+                    text: ""
+                  }
+                ];
+              }
+              return [{ range: new monaco.Range(1, 1, 1, model.getLineMaxColumn(1)), text: "" }];
+            })();
+      editor.pushUndoStop();
+      editor.executeEdits("zterm-cut", edits);
+      editor.pushUndoStop();
+    });
+
+    const handleDomCopy = (e: ClipboardEvent) => {
+      const text = getEditorSelectionText(editor);
+      if (!text) return;
+      e.clipboardData?.setData("text/plain", text);
+      backend.clipboardSetText(text).catch(() => {});
+    };
+    hostEl.addEventListener("copy", handleDomCopy);
+
     return () => {
+      hostEl.removeEventListener("copy", handleDomCopy);
       sub.dispose();
       scrollSub.dispose();
       cursorSub.dispose();

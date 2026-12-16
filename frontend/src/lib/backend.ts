@@ -85,6 +85,8 @@ interface WailsRuntime {
   EventsOff(eventName: string): void;
   OnFileDrop?: (callback: (x: number, y: number, paths: string[]) => void, useDropTarget: boolean) => void;
   OnFileDropOff?: () => void;
+  ClipboardGetText?: () => Promise<string>;
+  ClipboardSetText?: (text: string) => Promise<boolean>;
 }
 
 declare global {
@@ -144,5 +146,18 @@ export const backend = {
   },
   onFileDropOff: () => {
     window.runtime?.OnFileDropOff?.();
+  },
+  clipboardSetText: async (text: string): Promise<void> => {
+    if (window.runtime?.ClipboardSetText) {
+      const ok = await window.runtime.ClipboardSetText(text);
+      if (ok) return;
+    }
+    await navigator.clipboard?.writeText(text);
+  },
+  clipboardGetText: async (): Promise<string> => {
+    if (window.runtime?.ClipboardGetText) {
+      return window.runtime.ClipboardGetText();
+    }
+    return (await navigator.clipboard?.readText()) ?? "";
   }
 };
