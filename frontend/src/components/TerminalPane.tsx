@@ -47,7 +47,7 @@ const SingleTerminal: React.FC<{
     const term = new XTerm({
       cursorBlink: true,
       fontSize: 13,
-      fontFamily: "Consolas, 'Cascadia Mono', 'Courier New', monospace",
+      fontFamily: "'SF Mono', Menlo, Monaco, Consolas, 'Cascadia Mono', 'Courier New', monospace",
       scrollback: 5000,
       theme: {
         background: "#141417",
@@ -84,10 +84,27 @@ const SingleTerminal: React.FC<{
     fitRef.current = fitAddon;
 
     term.attachCustomKeyEventHandler((ev) => {
+      if (ev.type === "keydown" && ev.metaKey && !ev.ctrlKey && !ev.altKey && !ev.shiftKey) {
+        if (ev.code === "KeyC" && term.hasSelection()) {
+          ev.preventDefault();
+          backend.clipboardSetText(term.getSelection()).catch(() => {});
+          return false;
+        }
+        if (ev.code === "KeyV") {
+          ev.preventDefault();
+          backend
+            .clipboardGetText()
+            .then((txt) => {
+              if (txt) term.paste(txt);
+            })
+            .catch(() => {});
+          return false;
+        }
+      }
       if (ev.type === "keydown" && ev.ctrlKey && !ev.altKey) {
         if (!ev.shiftKey && ev.code === "KeyC" && term.hasSelection()) {
           ev.preventDefault();
-          navigator.clipboard?.writeText(term.getSelection()).catch(() => {});
+          backend.clipboardSetText(term.getSelection()).catch(() => {});
           return false;
         }
         if (!ev.shiftKey && ev.code === "KeyV") {
@@ -95,8 +112,8 @@ const SingleTerminal: React.FC<{
         }
         if (ev.shiftKey && ev.code === "KeyV") {
           ev.preventDefault();
-          navigator.clipboard
-            ?.readText()
+          backend
+            .clipboardGetText()
             .then((txt) => {
               if (txt) term.paste(txt);
             })
@@ -168,8 +185,8 @@ const SingleTerminal: React.FC<{
       style={{ display: visible ? "block" : "none" }}
       onContextMenu={(e) => {
         e.preventDefault();
-        navigator.clipboard
-          ?.readText()
+        backend
+          .clipboardGetText()
           .then((txt) => {
             if (txt) termRef.current?.paste(txt);
           })

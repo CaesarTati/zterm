@@ -2,10 +2,13 @@ package main
 
 import (
 	"embed"
+	"runtime"
 
 	"github.com/wailsapp/wails/v2"
+	"github.com/wailsapp/wails/v2/pkg/menu"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
+	"github.com/wailsapp/wails/v2/pkg/options/mac"
 	"github.com/wailsapp/wails/v2/pkg/options/windows"
 )
 
@@ -19,6 +22,13 @@ func main() {
 		startState = options.Maximised
 	}
 
+	var appMenu *menu.Menu
+	if runtime.GOOS == "darwin" {
+		appMenu = menu.NewMenu()
+		appMenu.Append(menu.AppMenu())
+		appMenu.Append(menu.EditMenu())
+	}
+
 	err := wails.Run(&options.App{
 		Title:            "zterm",
 		Width:            app.windowState.Width,
@@ -26,6 +36,7 @@ func main() {
 		MinWidth:         960,
 		MinHeight:        640,
 		WindowStartState: startState,
+		Menu:             appMenu,
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 		},
@@ -41,6 +52,11 @@ func main() {
 		},
 		Bind: []interface{}{
 			app,
+		},
+		Mac: &mac.Options{
+			Appearance:           mac.NSAppearanceNameDarkAqua,
+			WebviewIsTransparent: false,
+			WindowIsTranslucent:  false,
 		},
 		Windows: &windows.Options{
 			Theme: windows.Dark,
