@@ -1,8 +1,13 @@
 package sshclient
 
 import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestParseSSHConfig(t *testing.T) {
@@ -75,5 +80,97 @@ func TestWorkspaceStoreRoundTrip(t *testing.T) {
 		if got.OpenFiles[i] != want.OpenFiles[i] {
 			t.Fatalf("OpenFiles[%d] = %q, want %q", i, got.OpenFiles[i], want.OpenFiles[i])
 		}
+	}
+}
+
+func TestCalcUploadTotals(t *testing.T) {
+	root := t.TempDir()
+	sub := filepath.Join(root, "sub")
+	if err := os.MkdirAll(sub, 0755); err != nil {
+		t.Fatalf("mkdir failed: %v", err)
+	}
+	f1 := filepath.Join(root, "a.txt")
+	f2 := filepath.Join(sub, "b.bin")
+	if err := os.WriteFile(f1, []byte("hello"), 0644); err != nil {
+		t.Fatalf("write f1 failed: %v", err)
+	}
+	if err := os.WriteFile(f2, []byte("0123456789"), 0644); err != nil {
+		t.Fatalf("write f2 failed: %v", err)
+	}
+
+	files, bytes := calcUploadTotals([]string{root})
+	if files != 2 || bytes != 15 {
+		t.Fatalf("calcUploadTotals(dir) = (%d, %d), want (2, 15)", files, bytes)
+	}
+
+	files, bytes = calcUploadTotals([]string{f1, f2})
+	if files != 2 || bytes != 15 {
+		t.Fatalf("calcUploadTotals(files) = (%d, %d), want (2, 15)", files, bytes)
+	}
+}
+
+func TestUploadProgressTracker(t *testing.T) {
+	var events []UploadProgress
+	tracker := newUploadProgressTracker(2, 100, func(p UploadProgress) {
+		events = append(events, p)
+	})
+	tracker.SetCurrentFile("a.txt")
+	tracker.AddBytes(40)
+	time.Sleep(10 * time.Millisecond)
+	tracker.MarkFileDone()
+	tracker.SetCurrentFile("b.txt")
+	tracker.AddBytes(60)
+	tracker.MarkFileDone()
+	tracker.Finish()
+
+	if len(events) == 0 {
+		t.Fatal("expected progress events to be emitted")
+	}
+	last := events[len(events)-1]
+	if last.Percent != 100 {
+		t.Fatalf("final Percent = %v, want 100", last.Percent)
+	}
+	if last.BytesUploaded != 100 || last.TotalBytes != 100 {
+		t.Fatalf("final bytes = %d/%d, want 100/100", last.BytesUploaded, last.TotalBytes)
+	}
+	if last.FilesDone != 2 || last.TotalFiles != 2 {
+		t.Fatalf("final files = %d/%d, want 2/2", last.FilesDone, last.TotalFiles)
+	}
+	if last.SpeedBytesSec < 0 {
+		t.Fatalf("final SpeedBytesSec = %v, want >= 0", last.SpeedBytesSec)
+	}
+}
+
+func TestProgressReaderCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	pr := &progressReader{
+		ctx: ctx,
+		r:   bytes.NewReader([]byte("hello world")),
+	}
+	buf := make([]byte, 8)
+	n, err := pr.Read(buf)
+	if n != 0 || !errors.Is(err, context.Canceled) {
+		t.Fatalf("Read() = (%d, %v), want (0, context.Canceled)", n, err)
+	}
+}
+
+func TestManagerCancelUpload(t *testing.T) {
+	m := NewManager()
+	if m.CancelUpload("missing") {
+		t.Fatal("expected CancelUpload on missing conn to return false")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	m.mu.Lock()
+	m.uploads["conn-1"] = cancel
+	m.mu.Unlock()
+
+	if !m.CancelUpload("conn-1") {
+		t.Fatal("expected CancelUpload on active upload to return true")
+	}
+	if !errors.Is(ctx.Err(), context.Canceled) {
+		t.Fatalf("expected context to be canceled, got %v", ctx.Err())
 	}
 }

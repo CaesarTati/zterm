@@ -3,6 +3,7 @@ package sshclient
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
@@ -121,16 +122,18 @@ func (t *terminalSession) close() {
 
 // Manager manages active SSH/SFTP connections and PTY terminal sessions.
 type Manager struct {
-	mu    sync.RWMutex
-	conns map[string]*connection
-	terms map[string]*terminalSession
+	mu      sync.RWMutex
+	conns   map[string]*connection
+	terms   map[string]*terminalSession
+	uploads map[string]context.CancelFunc
 }
 
 // NewManager creates a new SSH/SFTP connection manager.
 func NewManager() *Manager {
 	return &Manager{
-		conns: make(map[string]*connection),
-		terms: make(map[string]*terminalSession),
+		conns:   make(map[string]*connection),
+		terms:   make(map[string]*terminalSession),
+		uploads: make(map[string]context.CancelFunc),
 	}
 }
 
@@ -361,8 +364,16 @@ func (m *Manager) Disconnect(connID string) error {
 			delete(m.terms, tid)
 		}
 	}
+	var uploadCancel context.CancelFunc
+	if cancel, exists := m.uploads[connID]; exists {
+		uploadCancel = cancel
+		delete(m.uploads, connID)
+	}
 	m.mu.Unlock()
 
+	if uploadCancel != nil {
+		uploadCancel()
+	}
 	for _, t := range toClose {
 		t.close()
 	}
@@ -375,6 +386,11 @@ func (m *Manager) Disconnect(connID string) error {
 // CloseAll closes every active terminal and SSH connection.
 func (m *Manager) CloseAll() {
 	m.mu.Lock()
+	uploadCancels := make([]context.CancelFunc, 0, len(m.uploads))
+	for cid, cancel := range m.uploads {
+		uploadCancels = append(uploadCancels, cancel)
+		delete(m.uploads, cid)
+	}
 	terms := make([]*terminalSession, 0, len(m.terms))
 	for tid, t := range m.terms {
 		terms = append(terms, t)
@@ -387,6 +403,9 @@ func (m *Manager) CloseAll() {
 	}
 	m.mu.Unlock()
 
+	for _, cancel := range uploadCancels {
+		cancel()
+	}
 	for _, t := range terms {
 		t.close()
 	}
@@ -640,21 +659,243 @@ type UploadResult struct {
 	FilesUploaded int   `json:"filesUploaded"`
 	DirsCreated   int   `json:"dirsCreated"`
 	BytesUploaded int64 `json:"bytesUploaded"`
+	Canceled      bool  `json:"canceled"`
+}
+
+// UploadProgress reports live progress for a batch SFTP upload operation.
+type UploadProgress struct {
+	CurrentFile   string  `json:"currentFile"`
+	FilesDone     int     `json:"filesDone"`
+	TotalFiles    int     `json:"totalFiles"`
+	BytesUploaded int64   `json:"bytesUploaded"`
+	TotalBytes    int64   `json:"totalBytes"`
+	SpeedBytesSec float64 `json:"speedBytesSec"`
+	Percent       float64 `json:"percent"`
+}
+
+func calcUploadTotals(localPaths []string) (totalFiles int, totalBytes int64) {
+	for _, lp := range localPaths {
+		lp = strings.TrimSpace(lp)
+		if lp == "" {
+			continue
+		}
+		info, err := os.Stat(lp)
+		if err != nil {
+			continue
+		}
+		baseName := filepath.Base(lp)
+		if baseName == "" || baseName == "." || baseName == string(filepath.Separator) {
+			continue
+		}
+		if !info.IsDir() {
+			totalFiles++
+			totalBytes += info.Size()
+			continue
+		}
+		_ = filepath.WalkDir(lp, func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return nil
+			}
+			fi, err := os.Stat(p)
+			if err != nil || fi.IsDir() {
+				return nil
+			}
+			totalFiles++
+			totalBytes += fi.Size()
+			return nil
+		})
+	}
+	return totalFiles, totalBytes
+}
+
+type uploadProgressTracker struct {
+	mu            sync.Mutex
+	totalFiles    int
+	totalBytes    int64
+	filesDone     int
+	bytesUploaded int64
+	currentFile   string
+	startTime     time.Time
+	lastEmitTime  time.Time
+	lastEmitBytes int64
+	lastSpeed     float64
+	onProgress    func(UploadProgress)
+}
+
+func newUploadProgressTracker(totalFiles int, totalBytes int64, onProgress func(UploadProgress)) *uploadProgressTracker {
+	now := time.Now()
+	return &uploadProgressTracker{
+		totalFiles:   totalFiles,
+		totalBytes:   totalBytes,
+		startTime:    now,
+		lastEmitTime: now,
+		onProgress:   onProgress,
+	}
+}
+
+func (t *uploadProgressTracker) SetCurrentFile(name string) {
+	if t == nil || t.onProgress == nil {
+		return
+	}
+	t.mu.Lock()
+	t.currentFile = name
+	snap := t.snapshotLocked(time.Now())
+	t.mu.Unlock()
+	t.onProgress(snap)
+}
+
+func (t *uploadProgressTracker) AddBytes(n int64) {
+	if t == nil || t.onProgress == nil || n <= 0 {
+		return
+	}
+	t.mu.Lock()
+	t.bytesUploaded += n
+	now := time.Now()
+	if now.Sub(t.lastEmitTime) < 120*time.Millisecond {
+		t.mu.Unlock()
+		return
+	}
+	snap := t.snapshotLocked(now)
+	t.mu.Unlock()
+	t.onProgress(snap)
+}
+
+func (t *uploadProgressTracker) MarkFileDone() {
+	if t == nil || t.onProgress == nil {
+		return
+	}
+	t.mu.Lock()
+	t.filesDone++
+	snap := t.snapshotLocked(time.Now())
+	t.mu.Unlock()
+	t.onProgress(snap)
+}
+
+func (t *uploadProgressTracker) Finish() {
+	if t == nil || t.onProgress == nil {
+		return
+	}
+	t.mu.Lock()
+	snap := t.snapshotLocked(time.Now())
+	t.mu.Unlock()
+	t.onProgress(snap)
+}
+
+func (t *uploadProgressTracker) snapshotLocked(now time.Time) UploadProgress {
+	dt := now.Sub(t.lastEmitTime).Seconds()
+	deltaBytes := t.bytesUploaded - t.lastEmitBytes
+	if dt >= 0.05 && deltaBytes > 0 {
+		inst := float64(deltaBytes) / dt
+		if t.lastSpeed > 0 {
+			t.lastSpeed = 0.4*inst + 0.6*t.lastSpeed
+		} else {
+			t.lastSpeed = inst
+		}
+		t.lastEmitTime = now
+		t.lastEmitBytes = t.bytesUploaded
+	} else if t.lastSpeed == 0 && t.bytesUploaded > 0 {
+		if elapsed := now.Sub(t.startTime).Seconds(); elapsed > 0 {
+			t.lastSpeed = float64(t.bytesUploaded) / elapsed
+		}
+	}
+
+	var pct float64
+	if t.totalBytes > 0 {
+		pct = float64(t.bytesUploaded) * 100 / float64(t.totalBytes)
+		if pct > 100 {
+			pct = 100
+		}
+	} else if t.totalFiles > 0 {
+		pct = float64(t.filesDone) * 100 / float64(t.totalFiles)
+		if pct > 100 {
+			pct = 100
+		}
+	} else {
+		pct = 100
+	}
+
+	return UploadProgress{
+		CurrentFile:   t.currentFile,
+		FilesDone:     t.filesDone,
+		TotalFiles:    t.totalFiles,
+		BytesUploaded: t.bytesUploaded,
+		TotalBytes:    t.totalBytes,
+		SpeedBytesSec: t.lastSpeed,
+		Percent:       pct,
+	}
+}
+
+type progressReader struct {
+	ctx     context.Context
+	r       io.Reader
+	onChunk func(int64)
+}
+
+func (pr *progressReader) Read(p []byte) (int, error) {
+	if pr.ctx != nil {
+		if err := pr.ctx.Err(); err != nil {
+			return 0, err
+		}
+	}
+	n, err := pr.r.Read(p)
+	if n > 0 && pr.onChunk != nil {
+		pr.onChunk(int64(n))
+	}
+	return n, err
+}
+
+// CancelUpload cancels an in-progress SFTP upload for connID.
+func (m *Manager) CancelUpload(connID string) bool {
+	m.mu.Lock()
+	cancel, ok := m.uploads[connID]
+	m.mu.Unlock()
+	if !ok {
+		return false
+	}
+	cancel()
+	return true
 }
 
 // UploadPaths recursively uploads local files and directories into targetDir over SFTP.
 func (m *Manager) UploadPaths(connID, targetDir string, localPaths []string) (*UploadResult, error) {
+	return m.UploadPathsWithProgress(connID, targetDir, localPaths, nil)
+}
+
+// UploadPathsWithProgress recursively uploads local files and directories into targetDir over SFTP
+// and invokes onProgress with live transfer progress and speed metrics.
+func (m *Manager) UploadPathsWithProgress(connID, targetDir string, localPaths []string, onProgress func(UploadProgress)) (*UploadResult, error) {
 	c, err := m.getConn(connID)
 	if err != nil {
 		return nil, err
 	}
+	ctx, cancel := context.WithCancel(context.Background())
+	m.mu.Lock()
+	m.uploads[connID] = cancel
+	m.mu.Unlock()
+	defer func() {
+		cancel()
+		m.mu.Lock()
+		delete(m.uploads, connID)
+		m.mu.Unlock()
+	}()
+
 	baseRemote := NormalizeRemotePath(targetDir)
 	if err := c.sftpClient.MkdirAll(baseRemote); err != nil {
 		return nil, fmt.Errorf("mkdir %s: %w", baseRemote, err)
 	}
 
+	var tracker *uploadProgressTracker
+	if onProgress != nil {
+		totalFiles, totalBytes := calcUploadTotals(localPaths)
+		tracker = newUploadProgressTracker(totalFiles, totalBytes, onProgress)
+	}
+
 	res := &UploadResult{}
 	for _, lp := range localPaths {
+		if ctx.Err() != nil {
+			res.Canceled = true
+			return res, nil
+		}
 		lp = strings.TrimSpace(lp)
 		if lp == "" {
 			continue
@@ -670,12 +911,20 @@ func (m *Manager) UploadPaths(connID, targetDir string, localPaths []string) (*U
 
 		if !info.IsDir() {
 			remotePath := path.Join(baseRemote, baseName)
-			written, err := uploadSingleFile(c.sftpClient, lp, remotePath)
+			tracker.SetCurrentFile(baseName)
+			written, err := uploadSingleFile(ctx, c.sftpClient, lp, remotePath, func(n int64) {
+				tracker.AddBytes(n)
+			})
 			if err != nil {
+				if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+					res.Canceled = true
+					return res, nil
+				}
 				return res, err
 			}
 			res.FilesUploaded++
 			res.BytesUploaded += written
+			tracker.MarkFileDone()
 			continue
 		}
 
@@ -686,6 +935,9 @@ func (m *Manager) UploadPaths(connID, targetDir string, localPaths []string) (*U
 		res.DirsCreated++
 
 		walkErr := filepath.WalkDir(lp, func(p string, d fs.DirEntry, err error) error {
+			if ctx.Err() != nil {
+				return context.Canceled
+			}
 			if err != nil {
 				return err
 			}
@@ -718,22 +970,36 @@ func (m *Manager) UploadPaths(connID, targetDir string, localPaths []string) (*U
 			if err := c.sftpClient.MkdirAll(path.Dir(remotePath)); err != nil {
 				return fmt.Errorf("mkdir %s: %w", path.Dir(remotePath), err)
 			}
-			written, err := uploadSingleFile(c.sftpClient, p, remotePath)
+			tracker.SetCurrentFile(filepath.Base(p))
+			written, err := uploadSingleFile(ctx, c.sftpClient, p, remotePath, func(n int64) {
+				tracker.AddBytes(n)
+			})
 			if err != nil {
 				return err
 			}
 			res.FilesUploaded++
 			res.BytesUploaded += written
+			tracker.MarkFileDone()
 			return nil
 		})
 		if walkErr != nil {
+			if errors.Is(walkErr, context.Canceled) || ctx.Err() != nil {
+				res.Canceled = true
+				return res, nil
+			}
 			return res, walkErr
 		}
 	}
+	tracker.Finish()
 	return res, nil
 }
 
-func uploadSingleFile(client *sftp.Client, localPath, remotePath string) (int64, error) {
+func uploadSingleFile(ctx context.Context, client *sftp.Client, localPath, remotePath string, onChunk func(int64)) (int64, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+	}
 	src, err := os.Open(localPath)
 	if err != nil {
 		return 0, fmt.Errorf("open local %s: %w", localPath, err)
@@ -744,8 +1010,13 @@ func uploadSingleFile(client *sftp.Client, localPath, remotePath string) (int64,
 	if err != nil {
 		return 0, fmt.Errorf("open remote %s: %w", remotePath, err)
 	}
-	n, copyErr := io.Copy(dst, src)
+	reader := &progressReader{ctx: ctx, r: src, onChunk: onChunk}
+	n, copyErr := io.Copy(dst, reader)
 	closeErr := dst.Close()
+	if errors.Is(copyErr, context.Canceled) || (ctx != nil && ctx.Err() != nil) {
+		_ = client.Remove(remotePath)
+		return n, context.Canceled
+	}
 	if copyErr != nil {
 		return n, fmt.Errorf("upload %s: %w", remotePath, copyErr)
 	}

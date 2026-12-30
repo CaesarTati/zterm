@@ -177,7 +177,16 @@ func (a *App) DeletePath(connID, targetPath string) error {
 
 // UploadPaths recursively uploads local files and folders into targetDir over SFTP.
 func (a *App) UploadPaths(connID, targetDir string, localPaths []string) (*sshclient.UploadResult, error) {
-	return a.manager.UploadPaths(connID, targetDir, localPaths)
+	return a.manager.UploadPathsWithProgress(connID, targetDir, localPaths, func(p sshclient.UploadProgress) {
+		if a.ctx != nil {
+			runtime.EventsEmit(a.ctx, "upload:progress", p)
+		}
+	})
+}
+
+// CancelUpload cancels an in-progress SFTP upload for the given connection.
+func (a *App) CancelUpload(connID string) bool {
+	return a.manager.CancelUpload(connID)
 }
 
 // OpenTerminal starts an interactive PTY shell and emits term:data:<id> / term:exit:<id> events.

@@ -11,9 +11,10 @@ import {
   Pencil,
   RefreshCw,
   Terminal,
-  Trash2
+  Trash2,
+  X
 } from "lucide-react";
-import { backend, FileEntry } from "../lib/backend";
+import { backend, FileEntry, UploadProgress } from "../lib/backend";
 
 interface FileTreeProps {
   connId: string | null;
@@ -36,6 +37,14 @@ function formatBytes(size: number): string {
   if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)}K`;
   if (size < 1024 * 1024 * 1024) return `${(size / (1024 * 1024)).toFixed(1)}M`;
   return `${(size / (1024 * 1024 * 1024)).toFixed(1)}G`;
+}
+
+function formatSpeed(bytesPerSec: number): string {
+  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return "0 B/s";
+  if (bytesPerSec < 1024) return `${Math.round(bytesPerSec)} B/s`;
+  if (bytesPerSec < 1024 * 1024) return `${(bytesPerSec / 1024).toFixed(1)} KB/s`;
+  if (bytesPerSec < 1024 * 1024 * 1024) return `${(bytesPerSec / (1024 * 1024)).toFixed(2)} MB/s`;
+  return `${(bytesPerSec / (1024 * 1024 * 1024)).toFixed(2)} GB/s`;
 }
 
 function parentDirOf(p: string): string {
@@ -69,7 +78,9 @@ export const FileTree: React.FC<FileTreeProps> = ({
   const [pending, setPending] = useState<PendingAction | null>(null);
   const [actionInput, setActionInput] = useState("");
   const [uploading, setUploading] = useState(false);
+  const [canceling, setCanceling] = useState(false);
   const [uploadStatus, setUploadStatus] = useState<string | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<UploadProgress | null>(null);
   const [dropTargetDir, setDropTargetDir] = useState<string | null>(null);
 
   const connIdRef = useRef(connId);
@@ -142,6 +153,8 @@ export const FileTree: React.FC<FileTreeProps> = ({
 
       uploadingRef.current = true;
       setUploading(true);
+      setCanceling(false);
+      setUploadProgress(null);
       setUploadStatus(`Uploading ${paths.length} item(s) to ${targetDir}...`);
 
       try {
@@ -149,11 +162,20 @@ export const FileTree: React.FC<FileTreeProps> = ({
         setExpanded((prev) => ({ ...prev, [targetDir]: true }));
         await loadDirRef.current(targetDir);
 
-        const parts = [`Uploaded ${res.filesUploaded} file(s)`];
-        if (res.dirsCreated > 0) {
-          parts.push(`${res.dirsCreated} folder(s)`);
+        if (res.canceled) {
+          setUploadStatus(
+            res.filesUploaded > 0
+              ? `Upload canceled (${res.filesUploaded} file(s) uploaded)`
+              : "Upload canceled"
+          );
+        } else {
+          const sizeText = res.bytesUploaded > 0 ? ` (${formatBytes(res.bytesUploaded)})` : "";
+          const parts = [`Uploaded ${res.filesUploaded} file(s)${sizeText}`];
+          if (res.dirsCreated > 0) {
+            parts.push(`${res.dirsCreated} folder(s)`);
+          }
+          setUploadStatus(`${parts.join(", ")} to ${targetDir}`);
         }
-        setUploadStatus(`${parts.join(", ")} to ${targetDir}`);
         statusTimerRef.current = window.setTimeout(() => {
           setUploadStatus(null);
           statusTimerRef.current = null;
@@ -164,6 +186,8 @@ export const FileTree: React.FC<FileTreeProps> = ({
       } finally {
         uploadingRef.current = false;
         setUploading(false);
+        setCanceling(false);
+        setUploadProgress(null);
       }
     }, true);
 
@@ -177,13 +201,27 @@ export const FileTree: React.FC<FileTreeProps> = ({
   }, []);
 
   useEffect(() => {
+    const unsub = backend.eventsOn("upload:progress", (payload) => {
+      if (!uploadingRef.current || !payload || typeof payload !== "object") {
+        return;
+      }
+      setUploadProgress(payload as UploadProgress);
+    });
+    return () => {
+      unsub();
+    };
+  }, []);
+
+  useEffect(() => {
     if (!connId) {
       setDirMap({});
       setExpanded({});
       setSelectedEntry(null);
       setPending(null);
       setDropTargetDir(null);
+      setCanceling(false);
       setUploadStatus(null);
+      setUploadProgress(null);
       lastHoverDirRef.current = null;
       return;
     }
@@ -209,6 +247,13 @@ export const FileTree: React.FC<FileTreeProps> = ({
   const navigateTo = (target: string) => {
     const clean = target.trim() || "/";
     onRootPathChange(clean);
+  };
+
+  const handleCancelUpload = () => {
+    const currentConnId = connIdRef.current;
+    if (!currentConnId || !uploadingRef.current || canceling) return;
+    setCanceling(true);
+    backend.cancelUpload(currentConnId).catch(() => {});
   };
 
   const getTargetBaseDir = (): string => {
@@ -439,10 +484,59 @@ export const FileTree: React.FC<FileTreeProps> = ({
         </button>
       </form>
 
-      {uploadStatus && (
-        <div className="upload-status-bar" title={uploadStatus}>
-          {uploadStatus}
+      {uploading && uploadProgress ? (
+        <div className="upload-status-bar upload-progress">
+          <div className="upload-progress-head">
+            <span className="upload-progress-file" title={uploadProgress.currentFile}>
+              {uploadProgress.currentFile || "Uploading..."}
+            </span>
+            <span className="upload-progress-pct">{Math.round(uploadProgress.percent)}%</span>
+            <button
+              type="button"
+              className="upload-cancel-btn"
+              onClick={handleCancelUpload}
+              disabled={canceling}
+              title="Cancel upload"
+            >
+              <X size={11} />
+              <span>{canceling ? "Canceling..." : "Cancel"}</span>
+            </button>
+          </div>
+          <div className="upload-progress-track">
+            <div
+              className="upload-progress-fill"
+              style={{ width: `${Math.min(100, Math.max(0, uploadProgress.percent))}%` }}
+            />
+          </div>
+          <div className="upload-progress-meta">
+            {formatBytes(uploadProgress.bytesUploaded)} / {formatBytes(uploadProgress.totalBytes)}
+            {" · "}
+            {formatSpeed(uploadProgress.speedBytesSec)}
+            {uploadProgress.totalFiles > 1 ? ` (${uploadProgress.filesDone}/${uploadProgress.totalFiles})` : ""}
+          </div>
         </div>
+      ) : uploading ? (
+        <div className="upload-status-bar upload-status-row">
+          <span className="upload-progress-file" title={uploadStatus ?? "Uploading..."}>
+            {uploadStatus ?? "Uploading..."}
+          </span>
+          <button
+            type="button"
+            className="upload-cancel-btn"
+            onClick={handleCancelUpload}
+            disabled={canceling}
+            title="Cancel upload"
+          >
+            <X size={11} />
+            <span>{canceling ? "Canceling..." : "Cancel"}</span>
+          </button>
+        </div>
+      ) : (
+        uploadStatus && (
+          <div className="upload-status-bar" title={uploadStatus}>
+            {uploadStatus}
+          </div>
+        )
       )}
 
       {pending && (
