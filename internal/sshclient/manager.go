@@ -1026,6 +1026,107 @@ func uploadSingleFile(ctx context.Context, client *sftp.Client, localPath, remot
 	return n, nil
 }
 
+// DownloadResult summarizes an SFTP download operation.
+type DownloadResult struct {
+	LocalPath       string `json:"localPath"`
+	FilesDownloaded int    `json:"filesDownloaded"`
+	DirsCreated     int    `json:"dirsCreated"`
+	BytesDownloaded int64  `json:"bytesDownloaded"`
+	Canceled        bool   `json:"canceled"`
+}
+
+// DownloadPath downloads a remote file to localTarget, or recursively downloads a remote directory into localTarget/<dirname>.
+func (m *Manager) DownloadPath(connID, remotePath, localTarget string) (*DownloadResult, error) {
+	c, err := m.getConn(connID)
+	if err != nil {
+		return nil, err
+	}
+	cleanRemote := NormalizeRemotePath(remotePath)
+	info, err := c.sftpClient.Stat(cleanRemote)
+	if err != nil {
+		return nil, fmt.Errorf("stat %s: %w", cleanRemote, err)
+	}
+	if !info.IsDir() {
+		if err := os.MkdirAll(filepath.Dir(localTarget), 0755); err != nil {
+			return nil, fmt.Errorf("mkdir local %s: %w", filepath.Dir(localTarget), err)
+		}
+		n, err := downloadSingleFile(c.sftpClient, cleanRemote, localTarget)
+		if err != nil {
+			return nil, err
+		}
+		return &DownloadResult{
+			LocalPath:       localTarget,
+			FilesDownloaded: 1,
+			BytesDownloaded: n,
+		}, nil
+	}
+	name := path.Base(cleanRemote)
+	if name == "" || name == "/" || name == "." {
+		name = "root"
+	}
+	localRoot := filepath.Join(localTarget, name)
+	res := &DownloadResult{LocalPath: localRoot}
+	if err := downloadDirRecursive(c.sftpClient, cleanRemote, localRoot, res); err != nil {
+		return res, err
+	}
+	return res, nil
+}
+
+func downloadDirRecursive(client *sftp.Client, remoteDir, localDir string, res *DownloadResult) error {
+	if err := os.MkdirAll(localDir, 0755); err != nil {
+		return fmt.Errorf("mkdir local %s: %w", localDir, err)
+	}
+	res.DirsCreated++
+
+	entries, err := client.ReadDir(remoteDir)
+	if err != nil {
+		return fmt.Errorf("readdir %s: %w", remoteDir, err)
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == "." || name == ".." {
+			continue
+		}
+		nextRemote := path.Join(remoteDir, name)
+		nextLocal := filepath.Join(localDir, name)
+		if entry.IsDir() {
+			if err := downloadDirRecursive(client, nextRemote, nextLocal, res); err != nil {
+				return err
+			}
+			continue
+		}
+		n, err := downloadSingleFile(client, nextRemote, nextLocal)
+		if err != nil {
+			return err
+		}
+		res.FilesDownloaded++
+		res.BytesDownloaded += n
+	}
+	return nil
+}
+
+func downloadSingleFile(client *sftp.Client, remotePath, localPath string) (int64, error) {
+	src, err := client.Open(remotePath)
+	if err != nil {
+		return 0, fmt.Errorf("open remote %s: %w", remotePath, err)
+	}
+	defer src.Close()
+
+	dst, err := os.Create(localPath)
+	if err != nil {
+		return 0, fmt.Errorf("create local %s: %w", localPath, err)
+	}
+	n, copyErr := io.Copy(dst, src)
+	closeErr := dst.Close()
+	if copyErr != nil {
+		return n, fmt.Errorf("download %s: %w", remotePath, copyErr)
+	}
+	if closeErr != nil {
+		return n, fmt.Errorf("close local %s: %w", localPath, closeErr)
+	}
+	return n, nil
+}
+
 // OpenTerminal starts an interactive PTY shell over the existing SSH connection.
 func (m *Manager) OpenTerminal(connID string, cols, rows int, onData func(string), onExit func(string)) (string, error) {
 	c, err := m.getConn(connID)

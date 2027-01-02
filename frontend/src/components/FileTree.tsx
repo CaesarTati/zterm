@@ -2,7 +2,9 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
+  Copy,
   CornerLeftUp,
+  Download,
   File,
   FilePlus,
   Folder,
@@ -31,6 +33,12 @@ type PendingAction =
   | { type: "newDir"; baseDir: string }
   | { type: "rename"; entry: FileEntry }
   | { type: "delete"; entry: FileEntry };
+
+interface ContextMenuState {
+  x: number;
+  y: number;
+  entry: FileEntry | null;
+}
 
 function formatBytes(size: number): string {
   if (size < 1024) return `${size}B`;
@@ -78,10 +86,12 @@ export const FileTree: React.FC<FileTreeProps> = ({
   const [pending, setPending] = useState<PendingAction | null>(null);
   const [actionInput, setActionInput] = useState("");
   const [uploading, setUploading] = useState(false);
+  const [downloading, setDownloading] = useState(false);
   const [canceling, setCanceling] = useState(false);
   const [uploadStatus, setUploadStatus] = useState<string | null>(null);
   const [uploadProgress, setUploadProgress] = useState<UploadProgress | null>(null);
   const [dropTargetDir, setDropTargetDir] = useState<string | null>(null);
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
 
   const connIdRef = useRef(connId);
   const rootPathRef = useRef(rootPath);
@@ -213,12 +223,34 @@ export const FileTree: React.FC<FileTreeProps> = ({
   }, []);
 
   useEffect(() => {
+    if (!contextMenu) return;
+    const onMouseDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && target.closest(".context-menu")) return;
+      setContextMenu(null);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setContextMenu(null);
+    };
+    const onBlur = () => setContextMenu(null);
+    window.addEventListener("mousedown", onMouseDown);
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("mousedown", onMouseDown);
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, [contextMenu]);
+
+  useEffect(() => {
     if (!connId) {
       setDirMap({});
       setExpanded({});
       setSelectedEntry(null);
       setPending(null);
       setDropTargetDir(null);
+      setContextMenu(null);
       setCanceling(false);
       setUploadStatus(null);
       setUploadProgress(null);
@@ -228,6 +260,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
     setDirMap({});
     setExpanded({ [rootPath]: true });
     setSelectedEntry(null);
+    setContextMenu(null);
     loadDir(rootPath);
   }, [connId, rootPath, loadDir]);
 
@@ -247,6 +280,87 @@ export const FileTree: React.FC<FileTreeProps> = ({
   const navigateTo = (target: string) => {
     const clean = target.trim() || "/";
     onRootPathChange(clean);
+  };
+
+  const showTransientStatus = (msg: string, durationMs = 3000) => {
+    if (uploadingRef.current) return;
+    if (statusTimerRef.current !== null) {
+      window.clearTimeout(statusTimerRef.current);
+      statusTimerRef.current = null;
+    }
+    setUploadStatus(msg);
+    statusTimerRef.current = window.setTimeout(() => {
+      if (!uploadingRef.current) {
+        setUploadStatus(null);
+      }
+      statusTimerRef.current = null;
+    }, durationMs);
+  };
+
+  const handleCopyText = (text: string, label: string) => {
+    backend
+      .clipboardSetText(text)
+      .then(() => {
+        showTransientStatus(`Copied ${label}: ${text}`, 2200);
+      })
+      .catch((err) => {
+        onError(err instanceof Error ? err.message : String(err));
+      });
+  };
+
+  const handleDownload = async (entry: FileEntry) => {
+    if (!connId || downloading) return;
+    setContextMenu(null);
+    setDownloading(true);
+    if (!uploadingRef.current) {
+      if (statusTimerRef.current !== null) {
+        window.clearTimeout(statusTimerRef.current);
+        statusTimerRef.current = null;
+      }
+      setUploadStatus(`Downloading ${entry.name}...`);
+    }
+    try {
+      const res = await backend.downloadPath(connId, entry.path, entry.isDir);
+      if (res.canceled) {
+        if (!uploadingRef.current) {
+          setUploadStatus(null);
+        }
+        return;
+      }
+      if (entry.isDir) {
+        showTransientStatus(
+          `Downloaded ${entry.name} (${res.filesDownloaded} file(s), ${formatBytes(res.bytesDownloaded)})`,
+          3000
+        );
+      } else {
+        showTransientStatus(`Downloaded ${entry.name} (${formatBytes(res.bytesDownloaded)})`, 3000);
+      }
+    } catch (err) {
+      if (!uploadingRef.current) {
+        setUploadStatus(null);
+      }
+      onError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDownloading(false);
+    }
+  };
+
+  const openContextMenu = (e: React.MouseEvent, entry: FileEntry | null) => {
+    if (!connId) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (entry) {
+      setSelectedEntry(entry);
+    }
+    const menuWidth = 190;
+    const menuHeight = entry ? 310 : 170;
+    const x = Math.min(e.clientX, window.innerWidth - menuWidth - 8);
+    const y = Math.min(e.clientY, window.innerHeight - menuHeight - 8);
+    setContextMenu({
+      x: Math.max(8, x),
+      y: Math.max(8, y),
+      entry
+    });
   };
 
   const handleCancelUpload = () => {
@@ -356,6 +470,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
                 onOpenFile(entry.path, { preview: false });
               }
             }}
+            onContextMenu={(e) => openContextMenu(e, entry)}
           >
             <span className="tree-caret">
               {entry.isDir ? (isOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />) : null}
@@ -578,13 +693,297 @@ export const FileTree: React.FC<FileTreeProps> = ({
         </form>
       )}
 
-      <div className="tree-scroll">
+      <div
+        className="tree-scroll"
+        onContextMenu={(e) => openContextMenu(e, null)}
+        onScroll={() => {
+          if (contextMenu) setContextMenu(null);
+        }}
+      >
         {!connId ? (
           <div className="empty-state">Select a host and click Connect to browse files over SFTP.</div>
         ) : (
           renderNodes(rootPath, 0)
         )}
       </div>
+
+      {contextMenu && connId && (
+        <div
+          className="context-menu"
+          style={{ left: contextMenu.x, top: contextMenu.y }}
+          onContextMenu={(e) => e.preventDefault()}
+        >
+          {contextMenu.entry === null ? (
+            <>
+              <button
+                type="button"
+                className="context-menu-item"
+                onClick={() => {
+                  setContextMenu(null);
+                  startAction({ type: "newFile", baseDir: rootPath });
+                }}
+              >
+                <FilePlus size={13} /> New File
+              </button>
+              <button
+                type="button"
+                className="context-menu-item"
+                onClick={() => {
+                  setContextMenu(null);
+                  startAction({ type: "newDir", baseDir: rootPath });
+                }}
+              >
+                <FolderPlus size={13} /> New Folder
+              </button>
+              <button
+                type="button"
+                className="context-menu-item"
+                onClick={() => {
+                  setContextMenu(null);
+                  loadDir(rootPath);
+                }}
+              >
+                <RefreshCw size={13} /> Refresh
+              </button>
+              <button
+                type="button"
+                className="context-menu-item"
+                onClick={() => {
+                  setContextMenu(null);
+                  handleCopyText(rootPath, "path");
+                }}
+              >
+                <Copy size={13} /> Copy Current Path
+              </button>
+              <button
+                type="button"
+                className="context-menu-item"
+                onClick={() => {
+                  setContextMenu(null);
+                  onCdTerminal(rootPath);
+                }}
+              >
+                <Terminal size={13} /> cd in Terminal
+              </button>
+            </>
+          ) : contextMenu.entry.isDir ? (
+            <>
+              <button
+                type="button"
+                className="context-menu-item"
+                onClick={() => {
+                  const target = contextMenu.entry!;
+                  setContextMenu(null);
+                  navigateTo(target.path);
+                }}
+              >
+                <FolderOpen size={13} /> Open as Root
+              </button>
+              <button
+                type="button"
+                className="context-menu-item"
+                disabled={downloading}
+                onClick={() => handleDownload(contextMenu.entry!)}
+              >
+                <Download size={13} /> Download Folder...
+              </button>
+              <div className="context-menu-sep" />
+              <button
+                type="button"
+                className="context-menu-item"
+                onClick={() => {
+                  const target = contextMenu.entry!;
+                  setContextMenu(null);
+                  handleCopyText(target.path, "path");
+                }}
+              >
+                <Copy size={13} /> Copy Path
+              </button>
+              <button
+                type="button"
+                className="context-menu-item"
+                onClick={() => {
+                  const target = contextMenu.entry!;
+                  setContextMenu(null);
+                  handleCopyText(target.name, "name");
+                }}
+              >
+                <Copy size={13} /> Copy Name
+              </button>
+              <div className="context-menu-sep" />
+              <button
+                type="button"
+                className="context-menu-item"
+                onClick={() => {
+                  const target = contextMenu.entry!;
+                  setContextMenu(null);
+                  startAction({ type: "newFile", baseDir: target.path });
+                }}
+              >
+                <FilePlus size={13} /> New File
+              </button>
+              <button
+                type="button"
+                className="context-menu-item"
+                onClick={() => {
+                  const target = contextMenu.entry!;
+                  setContextMenu(null);
+                  startAction({ type: "newDir", baseDir: target.path });
+                }}
+              >
+                <FolderPlus size={13} /> New Folder
+              </button>
+              <button
+                type="button"
+                className="context-menu-item"
+                onClick={() => {
+                  const target = contextMenu.entry!;
+                  setContextMenu(null);
+                  loadDir(target.path);
+                }}
+              >
+                <RefreshCw size={13} /> Refresh
+              </button>
+              <button
+                type="button"
+                className="context-menu-item"
+                onClick={() => {
+                  const target = contextMenu.entry!;
+                  setContextMenu(null);
+                  onCdTerminal(target.path);
+                }}
+              >
+                <Terminal size={13} /> cd in Terminal
+              </button>
+              <div className="context-menu-sep" />
+              <button
+                type="button"
+                className="context-menu-item"
+                onClick={() => {
+                  const target = contextMenu.entry!;
+                  setContextMenu(null);
+                  startAction({ type: "rename", entry: target });
+                }}
+              >
+                <Pencil size={13} /> Rename
+              </button>
+              <button
+                type="button"
+                className="context-menu-item danger"
+                onClick={() => {
+                  const target = contextMenu.entry!;
+                  setContextMenu(null);
+                  startAction({ type: "delete", entry: target });
+                }}
+              >
+                <Trash2 size={13} /> Delete
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="context-menu-item"
+                onClick={() => {
+                  const target = contextMenu.entry!;
+                  setContextMenu(null);
+                  onOpenFile(target.path, { preview: false });
+                }}
+              >
+                <File size={13} /> Open
+              </button>
+              <button
+                type="button"
+                className="context-menu-item"
+                disabled={downloading}
+                onClick={() => handleDownload(contextMenu.entry!)}
+              >
+                <Download size={13} /> Download...
+              </button>
+              <div className="context-menu-sep" />
+              <button
+                type="button"
+                className="context-menu-item"
+                onClick={() => {
+                  const target = contextMenu.entry!;
+                  setContextMenu(null);
+                  handleCopyText(target.path, "path");
+                }}
+              >
+                <Copy size={13} /> Copy Path
+              </button>
+              <button
+                type="button"
+                className="context-menu-item"
+                onClick={() => {
+                  const target = contextMenu.entry!;
+                  setContextMenu(null);
+                  handleCopyText(target.name, "name");
+                }}
+              >
+                <Copy size={13} /> Copy Name
+              </button>
+              <div className="context-menu-sep" />
+              <button
+                type="button"
+                className="context-menu-item"
+                onClick={() => {
+                  const target = contextMenu.entry!;
+                  setContextMenu(null);
+                  startAction({ type: "newFile", baseDir: parentDirOf(target.path) });
+                }}
+              >
+                <FilePlus size={13} /> New File Here
+              </button>
+              <button
+                type="button"
+                className="context-menu-item"
+                onClick={() => {
+                  const target = contextMenu.entry!;
+                  setContextMenu(null);
+                  startAction({ type: "newDir", baseDir: parentDirOf(target.path) });
+                }}
+              >
+                <FolderPlus size={13} /> New Folder Here
+              </button>
+              <button
+                type="button"
+                className="context-menu-item"
+                onClick={() => {
+                  const target = contextMenu.entry!;
+                  setContextMenu(null);
+                  onCdTerminal(parentDirOf(target.path));
+                }}
+              >
+                <Terminal size={13} /> cd in Terminal
+              </button>
+              <div className="context-menu-sep" />
+              <button
+                type="button"
+                className="context-menu-item"
+                onClick={() => {
+                  const target = contextMenu.entry!;
+                  setContextMenu(null);
+                  startAction({ type: "rename", entry: target });
+                }}
+              >
+                <Pencil size={13} /> Rename
+              </button>
+              <button
+                type="button"
+                className="context-menu-item danger"
+                onClick={() => {
+                  const target = contextMenu.entry!;
+                  setContextMenu(null);
+                  startAction({ type: "delete", entry: target });
+                }}
+              >
+                <Trash2 size={13} /> Delete
+              </button>
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 };

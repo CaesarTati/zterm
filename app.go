@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"path"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 	"zterm/internal/sshclient"
@@ -187,6 +189,32 @@ func (a *App) UploadPaths(connID, targetDir string, localPaths []string) (*sshcl
 // CancelUpload cancels an in-progress SFTP upload for the given connection.
 func (a *App) CancelUpload(connID string) bool {
 	return a.manager.CancelUpload(connID)
+}
+
+// DownloadPath prompts for a local destination and downloads a remote file or directory over SFTP.
+func (a *App) DownloadPath(connID, remotePath string, isDir bool) (*sshclient.DownloadResult, error) {
+	if a.ctx == nil {
+		return nil, errors.New("application context is not ready")
+	}
+	var target string
+	var err error
+	if isDir {
+		target, err = runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{
+			Title: "Select Download Folder",
+		})
+	} else {
+		target, err = runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
+			Title:           "Save File As",
+			DefaultFilename: path.Base(remotePath),
+		})
+	}
+	if err != nil {
+		return nil, err
+	}
+	if target == "" {
+		return &sshclient.DownloadResult{Canceled: true}, nil
+	}
+	return a.manager.DownloadPath(connID, remotePath, target)
 }
 
 // OpenTerminal starts an interactive PTY shell and emits term:data:<id> / term:exit:<id> events.

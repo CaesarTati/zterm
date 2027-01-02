@@ -56,6 +56,14 @@ export interface UploadResult {
   canceled?: boolean;
 }
 
+export interface DownloadResult {
+  localPath: string;
+  filesDownloaded: number;
+  dirsCreated: number;
+  bytesDownloaded: number;
+  canceled?: boolean;
+}
+
 export interface UploadProgress {
   currentFile: string;
   filesDone: number;
@@ -86,6 +94,7 @@ interface WailsApp {
   DeletePath(connId: string, targetPath: string): Promise<void>;
   UploadPaths(connId: string, targetDir: string, localPaths: string[]): Promise<UploadResult>;
   CancelUpload(connId: string): Promise<boolean>;
+  DownloadPath(connId: string, remotePath: string, isDir: boolean): Promise<DownloadResult>;
   OpenTerminal(connId: string, cols: number, rows: number): Promise<string>;
   WriteTerminal(termId: string, data: string): Promise<void>;
   ResizeTerminal(termId: string, cols: number, rows: number): Promise<void>;
@@ -141,6 +150,8 @@ export const backend = {
   uploadPaths: (connId: string, targetDir: string, localPaths: string[]) =>
     getApp().UploadPaths(connId, targetDir, localPaths),
   cancelUpload: (connId: string) => getApp().CancelUpload(connId),
+  downloadPath: (connId: string, remotePath: string, isDir: boolean) =>
+    getApp().DownloadPath(connId, remotePath, isDir),
   openTerminal: (connId: string, cols: number, rows: number) => getApp().OpenTerminal(connId, cols, rows),
   writeTerminal: (termId: string, data: string) => getApp().WriteTerminal(termId, data),
   resizeTerminal: (termId: string, cols: number, rows: number) => getApp().ResizeTerminal(termId, cols, rows),
